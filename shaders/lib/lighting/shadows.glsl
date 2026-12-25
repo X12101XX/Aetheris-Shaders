@@ -1,0 +1,299 @@
+// ==============================================================================
+// Aetheris Shaders — PCSS Variable-Penumbra Shadows, Stained Glass & Caustics
+// ==============================================================================
+#ifndef AETHERIS_SHADOWS_GLSL
+#define AETHERIS_SHADOWS_GLSL
+
+#include "/lib/settings.glsl"
+#include "/lib/util/math.glsl"
+#include "/lib/util/space.glsl"
+
+// Single-channel caustic wave interference helper
+float evaluateCausticWeb(vec2 uv, float time) {
+    vec2 p1 = uv * 0.68 + vec2(time * 0.28, -time * 0.21);
+    vec2 p2 = uv * 0.92 * mat2(0.76, -0.65, 0.65, 0.76) + vec2(-time * 0.24, time * 0.31);
+
+    float w1 = sin(p1.x * 2.4 + sin(p1.y * 2.1 + time * 0.9) * 1.3)
+             + sin(p1.y * 2.6 + cos(p1.x * 2.3 - time * 0.8) * 1.3);
+    float w2 = sin(p2.x * 2.9 + cos(p2.y * 2.5 - time * 1.1) * 1.2)
+             + sin(p2.y * 2.7 + sin(p2.x * 2.2 + time * 1.0) * 1.2);
+
+    float ridge1 = 1.0 - abs(w1) * 0.45;
+    float ridge2 = 1.0 - abs(w2) * 0.45;
+    return pow(saturate(ridge1 * ridge2 * 1.16), 3.4);
+}
+
+// Animated Dual-Layer Refracted Water Caustics (scalar backward-compatible helper)
+float computeWaterCaustics(vec3 worldPos, vec3 lightDir, float time) {
+#ifndef WATER_CAUSTICS
+    return 0.0;
+#endif
+    vec2 uv = worldPos.xz - worldPos.y * (lightDir.xz / max(lightDir.y, 0.25));
+    float elevFade = smoothstep(0.06, 0.32, lightDir.y);
+    return evaluateCausticWeb(uv, time) * 1.65 * elevFade;
+}
+
+// Prismatic RGB-Dispersed Underwater Sunlight Caustics (#ifdef CHROMATIC_CAUSTICS)
+vec3 computeWaterCausticsRGB(vec3 worldPos, vec3 lightDir, float time) {
+#ifndef WATER_CAUSTICS
+    return vec3(0.0);
+#endif
+    float elevFade = smoothstep(0.06, 0.32, lightDir.y);
+    if (elevFade <= 0.001) return vec3(0.0);
+
+    vec2 uv = worldPos.xz - worldPos.y * (lightDir.xz / max(lightDir.y, 0.25));
+
+#ifdef CHROMATIC_CAUSTICS
+    // Physical wavelength dispersion: red bends slightly less than blue across water ripples
+    vec2 dispDir = vec2(0.048, -0.034);
+    float cR = evaluateCausticWeb(uv - dispDir, time);
+    float cG = evaluateCausticWeb(uv,           time);
+    float cB = evaluateCausticWeb(uv + dispDir, time);
+    // Warm golden-amber red fringe, crisp turquoise core, electric sapphire-violet edge
+    vec3 prism = vec3(cR * 0.92, cG * 1.18, cB * 1.38);
+    return prism * (1.42 * elevFade);
+#else
+    float c = evaluateCausticWeb(uv, time) * 1.60 * elevFade;
+    return vec3(0.48, 0.85, 1.0) * c;
+#endif
+}
+
+// ------------------------------------------------------------------------------
+// Variable-Penumbra PCSS + Colored Stained-Glass Shadows + Underwater Caustics
+// ------------------------------------------------------------------------------
+vec3 sampleShadowMap(
+    sampler2D shadowTex0,
+    sampler2D shadowTex1,
+    sampler2D shadowCol0,
+    vec3 feetPos,
+    vec3 worldGeoNormal,
+    vec3 lightDir,
+    mat4 shadowMV,
+    mat4 shadowProj,
+    float dither,
+    float time,
+    vec3 camPos,
+    out float isUnderWaterShadow
+) {
+    isUnderWaterShadow = 0.0;
+
+#ifdef DIMENSION_NETHER
+    return vec3(0.0);
+#endif
+
+    // Smooth fade out near shadowDistance boundary
+    float distSq = dot(feetPos.xz, feetPos.xz);
+    float fadeStart = shadowDistance * 0.82;
+    float distFade = 1.0 - smoothstep(fadeStart * fadeStart, shadowDistance * shadowDistance, distSq);
+    if (distFade <= 0.001) return vec3(1.0);
+
+    // Compute shadow space coordinates & distortion factor for adaptive normal bias
+    float distortFactor = 1.0;
+    vec3 rawShadowPos = feetToShadowScreen(feetPos, shadowMV, shadowProj, distortFactor);
+
+    // Adaptive normal-offset bias using true distortion Jacobian eliminates distant sky-view acne & shimmer
+    float jacobian = getShadowDistortionJacobian(distortFactor);
+    float baseTexelWorld = shadowDistance * 2.0 / float(shadowMapResolution);
+    float texelWorldSize = baseTexelWorld * clamp(jacobian, 0.18, 4.5);
+    float NdotL = max(dot(worldGeoNormal, lightDir), 0.0);
+    float slopeBias = mix(1.65, 0.52, NdotL);
+    float viewDistBias = 1.0 + smoothstep(32.0, 130.0, length(feetPos)) * 0.65;
+    vec3 biasedFeet = feetPos + worldGeoNormal * (texelWorldSize * slopeBias * 0.72 * viewDistBias) + lightDir * (texelWorldSize * 0.22);
+
+    vec3 shadowCoord = feetToShadowScreen(biasedFeet, shadowMV, shadowProj, distortFactor);
+
+    // Out of shadow frustum check
+    if (shadowCoord.x <= 0.002 || shadowCoord.x >= 0.998 ||
+        shadowCoord.y <= 0.002 || shadowCoord.y >= 0.998 ||
+        shadowCoord.z <= 0.0001 || shadowCoord.z >= 0.9999) {
+        return vec3(1.0);
+    }
+
+    float receiverDepth = shadowCoord.z - 0.00034 * clamp(jacobian, 0.20, 4.0);
+    float invRes = 1.0 / float(shadowMapResolution);
+    float rotAngle = dither * TAU;
+
+#if SHADOW_QUALITY == 0
+    // Hard Shadow
+    float d1 = texture(shadowTex1, shadowCoord.xy).r;
+    float opaqueLit = receiverDepth <= d1 ? 1.0 : 0.0;
+    vec3 result = vec3(opaqueLit);
+#else
+
+    // Determine PCF filter radius (fixed for PCF, blocker-distance scaled for PCSS!)
+    float filterRadius = invRes * 1.45 / max(distortFactor, 0.20);
+    bool fastDeepShadow = false;
+
+#if SHADOW_QUALITY >= 2
+    // --- PCSS Blocker Search with True Unoccluded Early-Out ---
+    const int BLOCKER_SAMPLES = 6;
+    float searchRadius = invRes * 7.5 / max(distortFactor, 0.20);
+    float avgBlockerDepth = 0.0;
+    float blockerCount = 0.0;
+    bool hasTranslucentBlocker = false;
+
+    float dCenterOpaque = texture(shadowTex1, shadowCoord.xy).r;
+    if (dCenterOpaque < receiverDepth) {
+        avgBlockerDepth += dCenterOpaque;
+        blockerCount += 1.0;
+    }
+#ifdef COLORED_SHADOWS
+    if (receiverDepth > texture(shadowTex0, shadowCoord.xy).r + 0.0002) {
+        hasTranslucentBlocker = true;
+    }
+#endif
+
+    for (int i = 0; i < BLOCKER_SAMPLES; i++) {
+        vec2 off = vogelDiskSample(i, BLOCKER_SAMPLES, rotAngle) * searchRadius;
+        vec2 suv = clamp(shadowCoord.xy + off, vec2(0.001), vec2(0.999));
+        float sd = texture(shadowTex1, suv).r;
+        if (sd < receiverDepth) {
+            avgBlockerDepth += sd;
+            blockerCount += 1.0;
+        }
+#ifdef COLORED_SHADOWS
+        if (!hasTranslucentBlocker && receiverDepth > texture(shadowTex0, suv).r + 0.0002) {
+            hasTranslucentBlocker = true;
+        }
+#endif
+    }
+
+    // True early-out when completely unoccluded in both opaque & translucent shadow maps
+    if (blockerCount < 0.5 && !hasTranslucentBlocker) {
+        return vec3(1.0);
+    }
+
+    if (blockerCount > 0.5) {
+        avgBlockerDepth /= blockerCount;
+        float blockerDist = max(receiverDepth - avgBlockerDepth, 0.0);
+        // Scale penumbra smoothly from crisp contact to soft distant canopy shadow
+        float penumbra = clamp(blockerDist * 260.0, 0.85, 7.2);
+        filterRadius = invRes * penumbra / max(distortFactor, 0.20);
+        if (blockerCount >= float(BLOCKER_SAMPLES) + 0.5 && !hasTranslucentBlocker) {
+            fastDeepShadow = true;
+        }
+    } else {
+        // Only translucent blockers (stained glass / water) nearby
+        filterRadius = invRes * 1.15 / max(distortFactor, 0.20);
+    }
+#endif
+
+#if SHADOW_QUALITY == 1
+    const int PCF_SAMPLES = 6;
+#elif SHADOW_QUALITY == 2
+    const int PCF_SAMPLES = 12;
+#else
+    const int PCF_SAMPLES = 20;
+#endif
+
+    int sampleCount = fastDeepShadow ? 4 : PCF_SAMPLES;
+    vec3 shadowAccum = vec3(0.0);
+    float waterHit = 0.0;
+
+    for (int i = 0; i < sampleCount; i++) {
+        vec2 offset = vogelDiskSample(i, sampleCount, rotAngle) * filterRadius;
+        vec2 sampleUV = clamp(shadowCoord.xy + offset, vec2(0.001), vec2(0.999));
+
+        float dOpaque = texture(shadowTex1, sampleUV).r;
+        float litOpaque = receiverDepth <= dOpaque ? 1.0 : 0.0;
+
+#ifdef COLORED_SHADOWS
+        if (litOpaque > 0.5) {
+            float dAll = texture(shadowTex0, sampleUV).r;
+            if (receiverDepth > dAll + 0.0002) {
+                // Occluded by translucent object (stained glass or water!)
+                vec4 sc = texture(shadowCol0, sampleUV);
+                // Water is flagged in shadow.fsh via low alpha (~0.05) with cyan-white marker
+                if (sc.a < 0.12) {
+                    waterHit += 1.0;
+                    // Water transmits sunlight + modulates with animated caustics below
+                    shadowAccum += vec3(0.76, 0.92, 1.0);
+                } else {
+                    // Stained glass colored shadow transmission (clamped <= 0.96 so white glass never amplifies sun!)
+                    vec3 tintLin = srgbToLinear(sc.rgb);
+                    vec3 boostedTint = min(tintLin * 1.38, vec3(0.96));
+                    vec3 glassTint = mix(vec3(1.0), boostedTint, clamp(sc.a * 1.18, 0.22, 0.90));
+                    shadowAccum += glassTint;
+                }
+            } else {
+                shadowAccum += vec3(1.0);
+            }
+        }
+#else
+        shadowAccum += vec3(litOpaque);
+#endif
+    }
+
+    vec3 result = shadowAccum / float(sampleCount);
+    isUnderWaterShadow = waterHit / float(sampleCount);
+
+#ifdef WATER_CAUSTICS
+    if (isUnderWaterShadow > 0.05) {
+        vec3 worldPos = feetPos + camPos;
+        vec3 caustRGB = computeWaterCausticsRGB(worldPos, lightDir, time);
+        result += caustRGB * isUnderWaterShadow;
+    }
+#endif
+
+#endif // SHADOW_QUALITY
+
+    return mix(vec3(1.0), result, distFade);
+}
+
+// ------------------------------------------------------------------------------
+// Fast Screen-Space Contact Shadows (for crisp micro-shadows on grass & bricks)
+// ------------------------------------------------------------------------------
+float computeContactShadow(
+    sampler2D depthTex,
+    vec3 viewPos,
+    vec3 viewLightDir,
+    mat4 proj,
+    mat4 projInv,
+    float dither
+) {
+#ifndef CONTACT_SHADOWS
+    return 1.0;
+#endif
+    float dist = length(viewPos);
+    if (dist > 38.0 || dist < 0.50) return 1.0;
+
+    // Smooth near & far fade prevents any circular cutoff cliff when standing close to a wall
+    // and eliminates distant sky-view screen-space flicker
+    float nearFade = smoothstep(0.55, 1.50, dist);
+    if (nearFade <= 0.001) return 1.0;
+
+    const int STEPS = 8;
+    // Scale rayLen strictly proportionally at close range so flat close walls never self-shadow
+    float rayLen = clamp(dist * 0.032, 0.02, 0.65);
+    float stepSize = rayLen / float(STEPS);
+
+    vec3 rayPos = viewPos + viewLightDir * (stepSize * (0.55 + dither * 0.55));
+    float minZDiff  = max(0.025, stepSize * 0.58);
+    float thickness = clamp(dist * 0.016, max(minZDiff * 2.5, 0.075), 0.30);
+
+    float shadow = 1.0;
+    for (int i = 0; i < STEPS; i++) {
+        if (rayPos.z >= -0.05) break;
+        vec3 sc = viewToScreen(rayPos, proj);
+        if (sc.x <= 0.002 || sc.x >= 0.998 || sc.y <= 0.002 || sc.y >= 0.998 || sc.z <= 0.0 || sc.z >= 1.0) break;
+
+        float sampledDepth = texture(depthTex, sc.xy).r;
+        if (sampledDepth < 0.9998 && !isHandDepth(sampledDepth)) { // Ignore sky & hand
+            vec3 sceneView = screenToView(vec3(sc.xy, sampledDepth), projInv);
+            float zDiff = sceneView.z - rayPos.z;
+            if (zDiff > minZDiff && zDiff < thickness) {
+                vec2 edge = smoothstep(vec2(0.0), vec2(0.04), sc.xy)
+                          * smoothstep(vec2(1.0), vec2(0.96), sc.xy);
+                float hitWeight = edge.x * edge.y * smoothstep(thickness, thickness * 0.65, zDiff);
+                shadow = min(shadow, 1.0 - hitWeight);
+                if (shadow < 0.05) break;
+            }
+        }
+        rayPos += viewLightDir * stepSize;
+    }
+
+    float farFade = 1.0 - smoothstep(18.0, 38.0, dist);
+    return mix(1.0, shadow, nearFade * farFade * 0.80);
+}
+
+#endif

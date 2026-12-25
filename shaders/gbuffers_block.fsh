@@ -1,0 +1,95 @@
+#version 330 compatibility
+/* RENDERTARGETS: 0,1,2,3 */
+// ==============================================================================
+// Aetheris Shaders — Block Entities G-Buffer FSH
+// Includes cosmic HDR galaxy vortex shader for End Portals & Gateways!
+// ==============================================================================
+
+#include "/lib/settings.glsl"
+#include "/lib/util/math.glsl"
+#include "/lib/lighting/pbr.glsl"
+
+uniform sampler2D gtexture;
+uniform float alphaTestRef;
+uniform float frameTimeCounter;
+uniform vec3 cameraPosition;
+
+in vec2 texcoord;
+in vec2 lmcoord;
+in vec4 glcolor;
+in vec3 viewNormal;
+in vec3 feetPosOut;
+flat in float vBEntityId;
+
+layout(location = 0) out vec4 outAlbedo;
+layout(location = 1) out vec4 outNormals;
+layout(location = 2) out vec4 outMatLight;
+layout(location = 3) out vec4 outPBR;
+
+int mapBlockEntityMatId(int id) {
+    if (id == 10008) return MAT_EMISSIVE_WARM;
+    if (id == 10009) return MAT_EMISSIVE_COOL;
+    if (id == 10010) return MAT_EMISSIVE_MAGIC;
+    if (id == 10011) return MAT_METAL;
+    if (id == 10012) return MAT_POLISHED;
+    return MAT_DEFAULT;
+}
+
+void main() {
+    vec4 tex = texture(gtexture, texcoord) * glcolor;
+    if (tex.a < max(alphaTestRef, 0.05)) {
+        discard;
+    }
+
+    vec3 geoN = safeNormalize(viewNormal);
+    vec3 albedoLinear = srgbToLinear(tex.rgb);
+    int bEntityId = int(floor(vBEntityId + 0.5));
+    int matId = mapBlockEntityMatId(bEntityId);
+    vec4 pbr = generateAutoPBR(tex.rgb, matId);
+
+    // Special deep-space parallax cosmic galaxy vortex ONLY for End Portals / End Gateways (block.10016)
+    if (bEntityId == 10016) {
+        vec3 viewDir = safeNormalize(feetPosOut);
+        vec2 uv1 = viewDir.xz / (abs(viewDir.y) + 0.38);
+        vec2 uv2 = viewDir.xz / (abs(viewDir.y) + 0.20);
+        float t = mod(frameTimeCounter, 3600.0) * 0.11;
+
+        // Domain-warped velvet nebula wisps over an ink-dark abyssal starfield
+        float warp = fbm2D(uv1 * 2.2 + vec2(t * 0.6, -t * 0.5), 3);
+        float neb1 = fbm2D(uv1 * 3.1 + vec2(warp * 0.8 + t, -warp * 0.5 - t * 0.6), 4);
+        float neb2 = fbm2D(uv2 * 5.2 - vec2(t * 0.9 - warp * 0.4, t * 0.7), 3);
+        float vein = pow(saturate(1.0 - abs(neb2 * 2.0 - 1.0)), 2.6);
+
+        // Calibrated for deferred1 emissive gain (~4.2x at emission=0.46) so void stays deep midnight space
+        // while ONLY nebula filaments and crisp pinpoint stars softly glow & twinkle!
+        vec3 galaxy = vec3(0.004, 0.007, 0.024);
+        galaxy += vec3(0.055, 0.016, 0.145) * pow(smoothstep(0.36, 0.82, neb1), 1.8);
+        galaxy += vec3(0.014, 0.115, 0.175) * vein * smoothstep(0.32, 0.78, neb1) * 0.85;
+
+        // Dual-depth razor-sharp parallax twinkling starfield inside portal
+        vec2 cell1 = floor(uv1 * 28.0);
+        float h1 = hash12(cell1 + 7.1);
+        if (h1 > 0.935) {
+            vec2 jitter1 = (hash22(cell1 + 3.7) - 0.5) * 0.45;
+            float d = length(fract(uv1 * 28.0) - 0.5 - jitter1);
+            float tw = 0.72 + 0.28 * sin(frameTimeCounter * 3.2 + h1 * 90.0);
+            vec3 starCol = mix(vec3(0.75, 0.92, 1.15), vec3(1.10, 0.82, 1.25), fract(h1 * 37.0));
+            galaxy += starCol * exp(-d * d * 75.0) * 1.15 * tw;
+        }
+        vec2 cell2 = floor(uv2 * 48.0);
+        float h2 = hash12(cell2 + 31.4);
+        if (h2 > 0.955) {
+            float d = length(fract(uv2 * 48.0) - 0.5);
+            galaxy += vec3(0.55, 0.82, 1.10) * exp(-d * d * 95.0) * 0.72;
+        }
+
+        albedoLinear = galaxy;
+        matId = MAT_EMISSIVE_MAGIC;
+        pbr = vec4(0.92, 0.08, 0.0, 0.46);
+    }
+
+    outAlbedo   = vec4(albedoLinear, 1.0);
+    outNormals  = vec4(encodeNormal(geoN), encodeNormal(geoN));
+    outMatLight = vec4(lmcoord.x, lmcoord.y, float(matId) / 255.0, 1.0);
+    outPBR      = pbr;
+}

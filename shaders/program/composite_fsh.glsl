@@ -1,0 +1,381 @@
+// ==============================================================================
+// Aetheris Shaders — Composite Pass 0 FSH
+// Biome-Specific Physical Water (Beer-Lambert, Refraction, Hybrid RT+SSR, Delicate
+// Shoreline Contact, Snell's Window) + Translucent Ice, Stained Glass, Slime & Portals
+// ==============================================================================
+
+#include "/lib/settings.glsl"
+#include "/lib/util/math.glsl"
+#include "/lib/util/space.glsl"
+#include "/lib/atmosphere/sky.glsl"
+#include "/lib/atmosphere/clouds.glsl"
+#include "/lib/lighting/pbr.glsl"
+#include "/lib/water/water.glsl"
+#include "/lib/lighting/raytrace.glsl"
+
+uniform sampler2D colortex0;
+uniform sampler2D colortex5;
+uniform sampler2D colortex6;
+uniform sampler2D colortex7;
+uniform sampler2D depthtex0;
+uniform sampler2D depthtex1;
+uniform sampler2D shadowtex1;
+uniform sampler2D shadowcolor0;
+uniform sampler2D shadowcolor1;
+
+uniform mat4 gbufferProjection;
+uniform mat4 gbufferProjectionInverse;
+uniform mat4 gbufferModelView;
+uniform mat4 gbufferModelViewInverse;
+uniform mat4 shadowModelView;
+uniform mat4 shadowModelViewInverse;
+uniform mat4 shadowProjection;
+uniform mat4 shadowProjectionInverse;
+
+uniform vec3 cameraPosition;
+uniform vec3 sunPosition;
+uniform vec3 moonPosition;
+uniform vec3 shadowLightPosition;
+uniform vec3 fogColor;
+uniform float frameTimeCounter;
+uniform float rainStrength;
+uniform float thunderStrength;
+uniform int frameCounter;
+uniform int moonPhase;
+uniform int isEyeInWater;
+
+in vec2 texcoord;
+
+layout(location = 0) out vec4 outColor;
+
+// Quick dithered single-tap shadow check with smooth shadowDistance fade
+float sampleWaterShadow(vec3 feetPos, vec3 geoN, float dither) {
+#ifdef DIMENSION_NETHER
+    return 0.0;
+#endif
+    float distSq = dot(feetPos.xz, feetPos.xz);
+    float fadeStart = shadowDistance * 0.82;
+    float distFade = 1.0 - smoothstep(fadeStart * fadeStart, shadowDistance * shadowDistance, distSq);
+    if (distFade <= 0.001) return 1.0;
+
+    float distortFactor = 1.0;
+    vec3 sc = feetToShadowScreen(feetPos + geoN * 0.14, shadowModelView, shadowProjection, distortFactor);
+    if (sc.x <= 0.002 || sc.x >= 0.998 || sc.y <= 0.002 || sc.y >= 0.998 || sc.z <= 0.0001 || sc.z >= 0.9999) {
+        return 1.0;
+    }
+    float invRes = 1.0 / float(shadowMapResolution);
+    vec2 jitter = vogelDiskSample(0, 4, dither * TAU) * (invRes * 0.9 / max(distortFactor, 0.20));
+    float d = texture(shadowtex1, clamp(sc.xy + jitter, vec2(0.001), vec2(0.999))).r;
+    float lit = sc.z - 0.00045 * max(distortFactor, 0.15) <= d ? 1.0 : 0.0;
+    return mix(1.0, lit, distFade);
+}
+
+void main() {
+    vec3 bgColor   = texture(colortex0, texcoord).rgb;
+    vec4 transData = texture(colortex7, texcoord);
+
+    // No translucent geometry at this pixel -> pass straight through
+    if (transData.a < 0.5) {
+        outColor = vec4(bgColor, 1.0);
+        return;
+    }
+
+    float frontDepth = texture(depthtex0, texcoord).r;
+    float backDepth  = texture(depthtex1, texcoord).r;
+    // Never composite translucent world geometry over first-person hand!
+    if (isHandDepth(frontDepth) || frontDepth >= backDepth - 1e-6) {
+        outColor = vec4(bgColor, 1.0);
+        return;
+    }
+
+    vec4 transAlbedo = texture(colortex5, texcoord);
+    vec4 transNorms  = texture(colortex6, texcoord);
+
+    float blockLight = transData.r;
+    float skyLight   = transData.g;
+    int   matId      = int(floor(transData.b * 255.0 + 0.5));
+
+    vec3 frontView = screenToView(vec3(texcoord, frontDepth), gbufferProjectionInverse);
+    vec3 backView  = screenToView(vec3(texcoord, backDepth), gbufferProjectionInverse);
+    vec3 frontFeet = viewToFeet(frontView, gbufferModelViewInverse);
+    vec3 backFeet  = viewToFeet(backView, gbufferModelViewInverse);
+    vec3 worldPos  = frontFeet + cameraPosition;
+    float viewDist = length(frontFeet);
+
+    vec3 viewSurfN  = decodeNormal(transNorms.xy);
+    vec3 viewGeoN   = decodeNormal(transNorms.zw);
+    vec3 worldSurfN = viewDirToWorld(viewSurfN, gbufferModelViewInverse);
+    vec3 worldGeoN  = viewDirToWorld(viewGeoN, gbufferModelViewInverse);
+
+    vec3 viewDir  = safeNormalize(frontView);
+    vec3 worldV   = safeNormalize(-frontFeet);
+    float dither  = ignTemporal(gl_FragCoord.xy, frameCounter);
+
+#ifdef DIMENSION_END
+    vec3 endShadowVec = dot(shadowLightPosition, shadowLightPosition) > 0.01 ? shadowLightPosition : sunPosition;
+    vec3 sunDir  = viewDirToWorld(safeNormalize(endShadowVec), gbufferModelViewInverse);
+#else
+    vec3 sunDir  = viewDirToWorld(safeNormalize(sunPosition), gbufferModelViewInverse);
+#endif
+    vec3 moonDir = viewDirToWorld(safeNormalize(moonPosition), gbufferModelViewInverse);
+    AtmosphereParams atm = computeAtmosphereParams(sunDir, moonDir, rainStrength, thunderStrength);
+    atm = applyNetherBiomeMood(atm, fogColor);
+
+    float shadowVis = sampleWaterShadow(frontFeet, worldGeoN, dither);
+
+#ifdef DIMENSION_NETHER
+    float skyVis    = 1.0;
+    float directVis = 0.0;
+    float ambScale  = INV_PI * 1.05;
+#elif defined(DIMENSION_END)
+    float skyVis    = 1.0;
+    float directVis = 1.0;
+    float ambScale  = INV_PI * 1.25;
+#else
+    float skyVis    = pow(skyLight, 1.4);
+    float directVis = skyVis;
+    float ambScale  = 1.0;
+#endif
+
+    // --------------------------------------------------------------------------
+    // 1. Physical Biome-Aware Water Shading (Beer-Lambert + Refraction + Hybrid RT/SSR)
+    // --------------------------------------------------------------------------
+    if (matId == MAT_WATER) {
+        bool fromBelow = (isEyeInWater == 1) && (dot(worldGeoN, worldV) < 0.0);
+        vec3 N  = fromBelow ? -worldSurfN : worldSurfN;
+        vec3 vN = fromBelow ? -viewSurfN  : viewSurfN;
+
+        float waterThickness = (backDepth >= 0.9998)
+            ? 32.0
+            : max(length(backFeet - frontFeet), 0.02);
+        float verticalDepth = (backDepth >= 0.9998)
+            ? 32.0
+            : max(frontFeet.y - backFeet.y, 0.0);
+
+        // Screen-space underwater refraction (guarded against shoreline/hand/sky bleed)
+        vec2 refractUV = texcoord;
+#ifdef WATER_REFRACTION
+        vec2 waveDelta = (viewSurfN - viewGeoN).xy;
+        float viewLen = max(length(frontView) * 0.08, 1.0);
+        float refractScale = fromBelow
+            ? clamp(0.018 / viewLen, 0.002, 0.022)
+            : clamp(waterThickness * 0.022, 0.0, 0.030) / viewLen;
+        vec2 candidateUV = clamp(texcoord + waveDelta * refractScale * 3.2, vec2(0.002), vec2(0.998));
+        float candBackDepth = texture(depthtex1, candidateUV).r;
+        if (fromBelow) {
+            if (candBackDepth > frontDepth + 0.0001 && !isHandDepth(candBackDepth)) {
+                refractUV = candidateUV;
+            }
+        } else {
+            if (candBackDepth > frontDepth + 0.0001 && candBackDepth < 0.9998 && !isHandDepth(candBackDepth) && texture(colortex7, candidateUV).a > 0.5) {
+                refractUV = candidateUV;
+                vec3 refrBackView = screenToView(vec3(refractUV, candBackDepth), gbufferProjectionInverse);
+                waterThickness = max(length(refrBackView - frontView), 0.02);
+            }
+        }
+#endif
+        vec3 refractedBg = texture(colortex0, refractUV).rgb;
+
+        // Biome-specific absorption, scattering & wave-crest subsurface color!
+        vec3 absorption, scatterCol, crestTint;
+        float biomeFoamScale;
+        getBiomeWaterOpticalProps(transAlbedo.rgb, absorption, scatterCol, crestTint, biomeFoamScale);
+
+        vec3 hemiWaterAmb = mix(atm.ambientGround, atm.ambientSky, 0.72) * ambScale;
+        vec3 waterLight = (hemiWaterAmb * 0.88 + atm.directColor * (0.28 + 0.72 * shadowVis) * 0.42 * directVis) * skyVis
+                        + vec3(1.0, 0.62, 0.28) * pow(blockLight, 2.2) * 1.25
+                        + vec3(0.015, 0.028, 0.038);
+
+        vec3 bodyColor;
+        if (fromBelow) {
+            bodyColor = refractedBg;
+        } else {
+            vec3 transmittance = exp(-absorption * waterThickness);
+            bodyColor = refractedBg * transmittance + scatterCol * waterLight * (1.0 - transmittance);
+
+            // Sunlit biome-tinted wave-crest subsurface glow
+            float crestSSS = pow(saturate(dot(worldV, -atm.lightDir)), 4.5) * saturate(1.0 - N.y + 0.12) * 2.2;
+            crestSSS += pow(saturate(dot(N, atm.lightDir)), 2.0) * 0.18;
+            bodyColor += crestTint * atm.directColor * shadowVis * directVis * crestSSS * (1.0 - exp(-waterThickness * 0.8)) * 0.35;
+        }
+
+        // Hybrid Ray-Traced Reflections: optional fast SSR -> World-Space Shadow-Volume RT -> Sky + Dual-Layer Clouds
+        vec3 viewRefl  = reflect(viewDir, vN);
+        vec3 worldRefl = viewDirToWorld(viewRefl, gbufferModelViewInverse);
+
+        vec4 ssr = vec4(0.0);
+#ifdef SSR_REFLECTIONS
+        ssr = traceSSR(colortex0, depthtex1, frontView, fromBelow ? -viewGeoN : viewGeoN, viewRefl, gbufferProjection, gbufferProjectionInverse, dither);
+#endif
+
+        vec3 reflection;
+        if (fromBelow) {
+            reflection = mix(scatterCol * waterLight * 1.15, ssr.rgb, ssr.a * 0.75);
+        } else {
+            vec3 envRefl = vec3(0.0);
+            if (ssr.a < 0.995) {
+                vec4 worldRT = vec4(0.0);
+#ifdef RT_REFLECTIONS
+                worldRT = traceWorldShadowReflection(
+                    shadowtex1, shadowcolor0, shadowcolor1,
+                    frontFeet, worldGeoN, worldRefl, atm,
+                    shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, dither
+                );
+#endif
+                vec3 skyRefl = vec3(0.0);
+                if (worldRT.a < 0.995) {
+                    skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, true) * skyVis;
+                    if (worldRefl.y > 0.015 && skyVis > 0.08) {
+                        vec4 reflClouds = renderFastCloudReflection(worldRefl, worldPos, atm, frameTimeCounter);
+                        skyRefl = skyRefl * (1.0 - reflClouds.a) + reflClouds.rgb * skyVis;
+                    }
+                    skyRefl += atm.ambientGround * 0.14 * (1.0 - skyVis)
+                             + vec3(1.0, 0.62, 0.28) * pow(blockLight, 2.2) * 0.28 * (1.0 - skyVis * 0.7);
+                }
+                envRefl = mix(skyRefl, worldRT.rgb, worldRT.a);
+            }
+            reflection = mix(envRefl, ssr.rgb, ssr.a);
+        }
+
+        // Exact Schlick Fresnel (F0 = 0.02 for water; total internal reflection outside Snell's window!)
+        float NdotV = max(dot(N, worldV), 0.001);
+        float fresnel = 0.02 + 0.98 * pow5(saturate(1.0 - NdotV));
+        if (fromBelow) {
+            fresnel = mix(fresnel, 0.96, smoothstep(0.72, 0.56, NdotV));
+        }
+
+        // Distance-anti-aliased Dual-Lobe GGX Sun/Moon Glitter (zero high-altitude sparkle shimmer!)
+        vec3 H = safeNormalize(worldV + atm.lightDir);
+        float NdotH = max(dot(N, H), 0.0);
+        float NdotL = max(dot(N, atm.lightDir), 0.0);
+        float farRough = smoothstep(24.0, 140.0, viewDist) * 0.085;
+        float sharpSparkle = distributionGGX(NdotH, 0.024 + farRough) * 0.26;
+        float broadSheen   = distributionGGX(NdotH, 0.090 + farRough * 0.8) * 0.14;
+        float sunSpec = (sharpSparkle + broadSheen) * fresnel * NdotL;
+        vec3 glitter = atm.directColor * min(sunSpec, 18.0) * shadowVis * directVis * (fromBelow ? 0.0 : 1.0);
+
+        if (!fromBelow && blockLight > 0.08) {
+            float waveFacet = pow(saturate(1.0 - abs(dot(N, worldV) - 0.35)), 4.0) * saturate(1.0 - N.y + 0.12) * 3.0;
+            float fireFlicker = 0.92 + 0.08 * sin(frameTimeCounter * 8.1 + worldPos.x * 0.9);
+            glitter += vec3(1.0, 0.56, 0.18) * pow(blockLight, 2.1) * waveFacet * fresnel * fireFlicker * 1.35;
+        }
+
+        vec3 waterCol = mix(bodyColor, reflection, saturate(fresnel)) + glitter;
+
+        // Delicate Broken-Up Lacy Shoreline Contact (eliminates thick milky white edge band!)
+        // Uses vertical water depth so vertical sand walls don't create a wide solid white border.
+#ifdef WATER_FOAM
+        if (!fromBelow && abs(worldGeoN.y) > 0.5) {
+            float contactDepth = min(waterThickness, max(verticalDepth, 0.02) * 1.35);
+            if (contactDepth < 0.18) {
+                float f1 = valueNoise2D(worldPos.xz * 7.5 + vec2(frameTimeCounter * 0.38, -frameTimeCounter * 0.28));
+                float f2 = valueNoise2D(worldPos.xz * 18.0 - vec2(frameTimeCounter * 0.56, frameTimeCounter * 0.42));
+                // Ridged cellular froth pattern: mostly clear water with wispy broken micro-bubbles
+                float lace = (1.0 - abs(f1 * 2.0 - 1.0)) * 0.55 + f2 * 0.45;
+                float edgeBand = smoothstep(0.16, 0.02, contactDepth) * smoothstep(0.0, 0.025, contactDepth);
+                float foamMask = edgeBand * smoothstep(0.60, 0.86, lace);
+                float weatherBoost = mix(0.22, 0.38, rainStrength) * biomeFoamScale;
+                vec3 foamLight = (hemiWaterAmb * 0.88 + atm.directColor * shadowVis * 0.32 * directVis) * skyVis
+                               + vec3(1.0, 0.62, 0.28) * pow(blockLight, 2.2) * 1.10
+                               + vec3(0.025);
+                // Water-tinted translucent meniscus froth instead of chalky opaque white!
+                vec3 foamCol = mix(scatterCol * 2.2 + vec3(0.55), vec3(0.84, 0.92, 0.96), 0.62) * foamLight;
+                waterCol = mix(waterCol, foamCol, foamMask * weatherBoost);
+            }
+        }
+#endif
+
+        outColor = vec4(max(waterCol, vec3(0.0)), 1.0);
+        return;
+    }
+
+    // --------------------------------------------------------------------------
+    // 2. Translucent Stained Glass, Ice, Slime & Nether Portal
+    // --------------------------------------------------------------------------
+    vec3 N = worldSurfN;
+    if (dot(N, worldV) < 0.0) N = -N;
+    vec3 vN = worldDirToView(N, gbufferModelView);
+
+    float opacity = saturate(transAlbedo.a);
+    vec3 tint = transAlbedo.rgb;
+
+    vec3 transmitted = bgColor * mix(vec3(1.0), tint * 1.18, clamp(opacity * 1.15, 0.15, 0.92));
+
+    vec3 hemiAmb = mix(atm.ambientGround, atm.ambientSky, N.y * 0.5 + 0.5) * ambScale;
+    vec3 surfLight = hemiAmb * skyVis
+                   + atm.directColor * saturate(dot(N, atm.lightDir)) * shadowVis * directVis * 0.55
+                   + vec3(1.0, 0.65, 0.32) * pow(blockLight, 2.2) * 1.8
+                   + vec3(0.025);
+
+    vec3 surfaceCol = tint * surfLight;
+
+    if (matId == MAT_ICE || matId == MAT_SLIME) {
+        float sss = pow(saturate(dot(worldV, -atm.lightDir)), 3.0) * 0.45 + 0.18;
+        surfaceCol += tint * atm.directColor * shadowVis * directVis * sss * 0.45;
+    }
+
+    // Deep Swirling Multi-Octave Dimensional Nether Portal Vortex
+    bool isPortal = (matId == MAT_EMISSIVE_MAGIC);
+    if (isPortal) {
+        vec2 pUV = (abs(worldGeoN.x) > 0.5 ? worldPos.zy : worldPos.xy) * 0.85;
+        float pt = mod(frameTimeCounter, 3600.0) * 0.75;
+        float warp1 = fbm2D(pUV * 1.45 + vec2(pt * 0.45, -pt * 0.65), 3);
+        float warp2 = fbm2D(pUV * 2.75 + vec2(warp1 * 1.35 - pt * 0.55, warp1 * 1.15 + pt * 0.40), 3);
+        float ribbon = pow(saturate(1.0 - abs(warp2 * 2.0 - 1.0)), 2.8);
+        float energy = smoothstep(0.28, 0.86, warp1 * 0.55 + warp2 * 0.45);
+        float pulse  = 0.88 + 0.14 * sin(pt * 3.8 + warp1 * 6.0);
+
+        vec2 pRefract = clamp(texcoord + vec2(warp1 - 0.5, warp2 - 0.5) * 0.018, vec2(0.002), vec2(0.998));
+        float pBackD = texture(depthtex1, pRefract).r;
+        if (pBackD > frontDepth + 0.0001 && !isHandDepth(pBackD)) {
+            transmitted = texture(colortex0, pRefract).rgb * vec3(0.72, 0.42, 0.95);
+        }
+
+        vec3 deepVoid   = vec3(0.055, 0.008, 0.16);
+        vec3 vortexGlow = mix(vec3(0.42, 0.06, 0.88), vec3(1.15, 0.22, 1.35), energy);
+        vec3 plasmaCore = vec3(1.45, 0.52, 1.75) * ribbon;
+        vec3 portalCol  = mix(deepVoid, vortexGlow, energy * 0.82) + plasmaCore * 1.35;
+        float texDetail = mix(0.65, 1.35, saturate(maxOf(tint) * 1.2));
+        surfaceCol = portalCol * texDetail * pulse * (1.85 * EMISSIVE_INTENSITY);
+    }
+
+    float NdotV = max(dot(N, worldV), 0.001);
+    float f0 = (matId == MAT_GLASS) ? 0.065 : 0.045;
+    float fresnel = f0 + (1.0 - f0) * pow5(saturate(1.0 - NdotV));
+
+    vec3 viewRefl  = reflect(viewDir, vN);
+    vec3 worldRefl = viewDirToWorld(viewRefl, gbufferModelViewInverse);
+    vec4 ssr = vec4(0.0);
+#ifdef SSR_REFLECTIONS
+    ssr = traceSSR(colortex0, depthtex1, frontView, viewGeoN, viewRefl, gbufferProjection, gbufferProjectionInverse, dither);
+#endif
+
+    vec3 envRefl = vec3(0.0);
+    if (ssr.a < 0.995) {
+        vec4 worldRT = vec4(0.0);
+#ifdef RT_REFLECTIONS
+        worldRT = traceWorldShadowReflection(
+            shadowtex1, shadowcolor0, shadowcolor1,
+            frontFeet, worldGeoN, worldRefl, atm,
+            shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, dither
+        );
+#endif
+        vec3 skyRefl = vec3(0.0);
+        if (worldRT.a < 0.995) {
+            skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, false) * skyVis
+                    + atm.ambientGround * 0.14 * (1.0 - skyVis)
+                    + vec3(1.0, 0.62, 0.28) * pow(blockLight, 2.2) * 0.25 * (1.0 - skyVis * 0.6);
+        }
+        envRefl = mix(skyRefl, worldRT.rgb, worldRT.a);
+    }
+    vec3 refl = mix(envRefl, ssr.rgb, ssr.a);
+
+    vec3 H = safeNormalize(worldV + atm.lightDir);
+    float spec = distributionGGX(max(dot(N, H), 0.0), 0.06) * fresnel * max(dot(N, atm.lightDir), 0.0);
+    vec3 specCol = atm.directColor * min(spec, 12.0) * shadowVis * directVis;
+
+    vec3 baseBlend = mix(transmitted, surfaceCol, isPortal ? max(opacity, 0.78) : opacity * 0.85);
+    vec3 finalCol = mix(baseBlend, refl, saturate(fresnel * (isPortal ? 0.16 : 0.72))) + specCol;
+
+    outColor = vec4(max(finalCol, vec3(0.0)), 1.0);
+}

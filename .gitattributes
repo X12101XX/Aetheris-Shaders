@@ -1,0 +1,17 @@
+# Normalize text files to LF across Windows / Linux CI
+* text=auto eol=lf
+
+*.vsh text eol=lf
+*.fsh text eol=lf
+*.glsl text eol=lf
+*.properties text eol=lf
+*.lang text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.zip binary

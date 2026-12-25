@@ -1,0 +1,32 @@
+# Packaged shader archives & build outputs
+*.zip
+*.zip.txt
+dist/
+build/
+release/
+SHA256SUMS.txt
+
+# Local archive / backup / scratch directories
+_archive_nether_end/
+patched_shaders/
+.tmp/
+*.bak
+*.orig
+*.log
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# OS & Editor clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

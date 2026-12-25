@@ -1,0 +1,196 @@
+// ==============================================================================
+// Aetheris Shaders — Core Math, Encoding, Noise & Dithering Utilities
+// ==============================================================================
+#ifndef AETHERIS_MATH_GLSL
+#define AETHERIS_MATH_GLSL
+
+const float PI      = 3.14159265359;
+const float TAU     = 6.28318530718;
+const float HALF_PI = 1.57079632679;
+const float INV_PI  = 0.31830988618;
+const float EPS     = 1e-5;
+
+float saturate(float x) { return clamp(x, 0.0, 1.0); }
+vec2  saturate(vec2 x)  { return clamp(x, vec2(0.0), vec2(1.0)); }
+vec3  saturate(vec3 x)  { return clamp(x, vec3(0.0), vec3(1.0)); }
+vec4  saturate(vec4 x)  { return clamp(x, vec4(0.0), vec4(1.0)); }
+
+float sq(float x)   { return x * x; }
+vec3  sq(vec3 x)    { return x * x; }
+float cube(float x) { return x * x * x; }
+float pow4(float x) { float x2 = x * x; return x2 * x2; }
+float pow5(float x) { float x2 = x * x; return x2 * x2 * x; }
+
+float maxOf(vec3 v) { return max(v.x, max(v.y, v.z)); }
+float minOf(vec3 v) { return min(v.x, min(v.y, v.z)); }
+
+float remap(float val, float inMin, float inMax, float outMin, float outMax) {
+    float t = saturate((val - inMin) / max(inMax - inMin, EPS));
+    return mix(outMin, outMax, t);
+}
+
+float luminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec3 safeNormalize(vec3 v) {
+    float l = length(v);
+    return l > 1e-6 ? v / l : vec3(0.0, 1.0, 0.0);
+}
+
+// Accurate sRGB <-> Linear conversions (driver-safe at 0.0 for Vulkan/OpenGL)
+vec3 srgbToLinear(vec3 c) {
+    vec3 safe = max(c, vec3(0.0));
+    return mix(vec3(0.0), pow(max(safe, vec3(1e-7)), vec3(2.2)), greaterThan(safe, vec3(0.0)));
+}
+
+vec3 linearToSrgb(vec3 c) {
+    vec3 safe = max(c, vec3(0.0));
+    return mix(vec3(0.0), pow(max(safe, vec3(1e-7)), vec3(1.0 / 2.2)), greaterThan(safe, vec3(0.0)));
+}
+
+// ------------------------------------------------------------------------------
+// Octahedral Unit Vector Encoding (packs 3D normal into vec2 in [0, 1])
+// ------------------------------------------------------------------------------
+vec2 octWrap(vec2 v) {
+    vec2 s = vec2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
+    return (1.0 - abs(v.yx)) * s;
+}
+
+vec2 encodeNormal(vec3 n) {
+    vec3 v = safeNormalize(n);
+    v /= (abs(v.x) + abs(v.y) + abs(v.z) + 1e-6);
+    vec2 enc = v.z >= 0.0 ? v.xy : octWrap(v.xy);
+    return enc * 0.5 + 0.5;
+}
+
+vec3 decodeNormal(vec2 enc) {
+    vec2 f = enc * 2.0 - 1.0;
+    vec3 n = vec3(f.x, f.y, 1.0 - abs(f.x) - abs(f.y));
+    float t = saturate(-n.z);
+    n.x += n.x >= 0.0 ? -t : t;
+    n.y += n.y >= 0.0 ? -t : t;
+    return safeNormalize(n);
+}
+
+// ------------------------------------------------------------------------------
+// High-Quality Interleaved Gradient Noise & Temporal Golden-Ratio Shift
+// ------------------------------------------------------------------------------
+float ign(vec2 pixelCoord) {
+    vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
+    return fract(magic.z * fract(dot(pixelCoord, magic.xy)));
+}
+
+float ignTemporal(vec2 pixelCoord, int frameCounter) {
+    float frame = float(frameCounter & 63);
+    return fract(ign(pixelCoord + 5.588238 * frame));
+}
+
+// Vogel Disk Golden-Angle Sampling Pattern
+vec2 vogelDiskSample(int idx, int sampleCount, float phi) {
+    const float goldenAngle = 2.399963229728653;
+    float r = sqrt((float(idx) + 0.5) / max(float(sampleCount), 1.0));
+    float theta = float(idx) * goldenAngle + phi;
+    return vec2(cos(theta), sin(theta)) * r;
+}
+
+// Halton (2, 3) Sub-Pixel Jitter for TAA (16-frame cycle)
+vec2 halton23(int index) {
+    const vec2 offsets[16] = vec2[16](
+        vec2(0.500000, 0.333333), vec2(0.250000, 0.666667),
+        vec2(0.750000, 0.111111), vec2(0.125000, 0.444444),
+        vec2(0.625000, 0.777778), vec2(0.375000, 0.222222),
+        vec2(0.875000, 0.555556), vec2(0.062500, 0.888889),
+        vec2(0.562500, 0.037037), vec2(0.312500, 0.370370),
+        vec2(0.812500, 0.703704), vec2(0.187500, 0.148148),
+        vec2(0.687500, 0.481481), vec2(0.437500, 0.814815),
+        vec2(0.937500, 0.259259), vec2(0.031250, 0.592593)
+    );
+    return offsets[index & 15] - 0.5;
+}
+
+// ------------------------------------------------------------------------------
+// Procedural Hashes & Smooth Multi-Octave Value Noise (2D / 3D)
+// ------------------------------------------------------------------------------
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+vec2 hash22(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.xx + p3.yz) * p3.zy);
+}
+
+float hash13(vec3 p3) {
+    p3 = fract(p3 * 0.1031);
+    p3 += dot(p3, p3.zyx + 31.32);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float valueNoise2D(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash12(i + vec2(0.0, 0.0));
+    float b = hash12(i + vec2(1.0, 0.0));
+    float c = hash12(i + vec2(0.0, 1.0));
+    float d = hash12(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float valueNoise3D(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    vec3 u = f * f * (3.0 - 2.0 * f);
+
+    float n000 = hash13(i + vec3(0.0, 0.0, 0.0));
+    float n100 = hash13(i + vec3(1.0, 0.0, 0.0));
+    float n010 = hash13(i + vec3(0.0, 1.0, 0.0));
+    float n110 = hash13(i + vec3(1.0, 1.0, 0.0));
+    float n001 = hash13(i + vec3(0.0, 0.0, 1.0));
+    float n101 = hash13(i + vec3(1.0, 0.0, 1.0));
+    float n011 = hash13(i + vec3(0.0, 1.0, 1.0));
+    float n111 = hash13(i + vec3(1.0, 1.0, 1.0));
+
+    float nx00 = mix(n000, n100, u.x);
+    float nx10 = mix(n010, n110, u.x);
+    float nx01 = mix(n001, n101, u.x);
+    float nx11 = mix(n011, n111, u.x);
+
+    return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+
+float fbm2D(vec2 p, int octaves) {
+    float val = 0.0;
+    float amp = 0.5;
+    const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    for (int i = 0; i < octaves; i++) {
+        val += amp * valueNoise2D(p);
+        p = rot * p * 2.03 + vec2(17.1, 31.7);
+        amp *= 0.5;
+    }
+    return val;
+}
+
+float fbm3D(vec3 p, int octaves) {
+    float val = 0.0;
+    float amp = 0.5;
+    for (int i = 0; i < octaves; i++) {
+        val += amp * valueNoise3D(p);
+        p = p * 2.02 + vec3(13.7, 29.3, 47.1);
+        amp *= 0.5;
+    }
+    return val;
+}
+
+// Henyey-Greenstein Phase Function
+float phaseHG(float cosTheta, float g) {
+    float g2 = g * g;
+    float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 1e-4);
+    return (1.0 - g2) / (4.0 * PI * denom * sqrt(denom));
+}
+
+#endif
