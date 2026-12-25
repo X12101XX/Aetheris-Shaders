@@ -2,15 +2,15 @@
 
 [![CI & Release](https://github.com/X12101XX/Aetheris-Shaders/actions/workflows/ci.yml/badge.svg)](https://github.com/X12101XX/Aetheris-Shaders/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/X12101XX/Aetheris-Shaders)](https://github.com/X12101XX/Aetheris-Shaders/releases)
-[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 专为现代 **Minecraft Java Edition（1.20.1 – 26.4.1+）**、**Iris Shaders（1.7 – 1.12.5+，完整支持 Vulkan 与 OpenGL 后端）** 与 **Sodium（0.6 – 0.9.4+）** 打造的高画质电影级光影包。
 
-> 当前 **v1.0.0** 专注打磨**主世界（Overworld）**视觉效果与稳定性；下界与末地采用轻量原版透传管线，将在后续版本独立重制。
+> 当前 **v1.0.1** 专注打磨**主世界（Overworld）**视觉效果与稳定性；下界与末地采用轻量原版透传管线，将在后续版本独立重制。
 
 ---
 
-## 核心特性（v1.0.0）
+## 核心特性（v1.0.1）
 
 - **混合世界空间光追反射 + 彩色漫反射全局光照（Hybrid RT + RSM GI）**
   - **世界空间 3D 阴影深度场光追反射（`RT_REFLECTIONS`）**：结合精确 3D 命中验证与可选 **SSR 加速层（`SSR_REFLECTIONS`）**，在水体、镜面水洼、金属与黑曜石上反射屏幕外建筑与地形，消除纯屏幕空间反射的边缘缺口与视角错位。
@@ -49,14 +49,14 @@
 python scripts/validate_and_package.py
 
 # 校验通过后打包为可直接安装的 Iris 光影包 zip
-python scripts/validate_and_package.py --package dist/Aetheris-Shaders-v1.0.0.zip
+python scripts/validate_and_package.py --package dist/Aetheris-Shaders-v1.0.1.zip
 ```
 
 ## CI/CD 流程
 
 - **持续集成（CI）**：每次 Push 到 `main` 或发起 Pull Request 时，GitHub Actions 会自动安装 `glslang-tools` 并运行完整的 624 组 GLSL 链接校验、孤立着色器与选项范围检查、Iris 选项扫描规则及中英文菜单一致性检查，并上传构建产物包。
-- **自动发布（CD）**：推送 `v*` 格式标签（如 `v1.0.0`）时，校验通过后会自动创建 GitHub Release 并附带 `Aetheris-Shaders-vX.Y.Z.zip` 与 `SHA256SUMS.txt`。
+- **自动发布（CD）**：推送 `v*` 格式标签（如 `v1.0.1`）时，校验通过后会自动创建 GitHub Release 并附带 `Aetheris-Shaders-vX.Y.Z.zip` 与 `SHA256SUMS.txt`。
 
 ## 许可证
 
-本项目采用 [MIT + No Capture License (MITNC-1.1)](LICENSE)（`LicenseRef-MITNC-1.1`，源码可用协议 / Source-Available License）发布。
+本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（`LicenseRef-MITNC-1.0`，源码可用协议 / Source-Available License）发布。
