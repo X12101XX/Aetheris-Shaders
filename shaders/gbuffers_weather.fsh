@@ -38,7 +38,7 @@ void main() {
 
     vec3 baseCol = isSnow ? vec3(0.92, 0.96, 1.0) : vec3(0.62, 0.74, 0.88);
     vec3 litCol  = baseCol * (atm.skyHorizon * 0.85 + atm.directColor * 0.12 + vec3(0.06))
-                 + vec3(1.0, 0.65, 0.30) * pow(lmcoord.x, 2.2) * 0.95;
+                 + vec3(1.0, 0.65, 0.30) * safePow(lmcoord.x, 2.2) * 0.95;
 
 #ifdef LIGHTNING_EFFECTS
     if (lightningBoltPosition.w > 0.5) {

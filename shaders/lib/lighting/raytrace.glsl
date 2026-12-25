@@ -58,11 +58,14 @@ vec3 evaluateRSMDiffuseGI(
     const int RSM_TAPS = 10;
     float rot = dither * TAU;
     vec3 bounceAccum = vec3(0.0);
-    float weightNorm = 0.0;
+    float totalDiskWeight = 0.0;
 
     for (int i = 0; i < RSM_TAPS; i++) {
         vec2 disk = vogelDiskSample(i, RSM_TAPS, rot);
         float r = length(disk);
+        float areaWeight = 0.35 + 1.45 * r;
+        totalDiskWeight += areaWeight;
+
         vec2 tapUV = centerSC.xy + disk * uvRadius;
         if (tapUV.x <= 0.003 || tapUV.x >= 0.997 || tapUV.y <= 0.003 || tapUV.y >= 0.997) continue;
 
@@ -93,14 +96,12 @@ vec3 evaluateRSMDiffuseGI(
         float vLum = luminance(vplAlb);
         vplAlb = max(mix(vec3(vLum), vplAlb, 1.28), vec3(0.0));
 
-        float areaWeight = 0.35 + 1.45 * r;
         float geom = (cosRecv * cosEmit * cosSun) / (d2 + 1.15);
         bounceAccum += vplAlb * (geom * areaWeight);
-        weightNorm += areaWeight;
     }
 
-    if (weightNorm <= 1e-4) return vec3(0.0);
-    vec3 indirectIrrad = (bounceAccum / weightNorm) * directColor * (3.6 * float(RT_GI_STRENGTH) * distFade);
+    if (totalDiskWeight <= 1e-4) return vec3(0.0);
+    vec3 indirectIrrad = (bounceAccum / totalDiskWeight) * directColor * (6.2 * float(RT_GI_STRENGTH) * distFade);
     return min(indirectIrrad, directColor * 0.85);
 #endif
 #endif
@@ -170,7 +171,8 @@ vec4 traceWorldShadowReflection(
     float startDF = 1.0;
     vec3 startSC = feetToShadowScreen(startFeet, shadowMV, shadowProj, startDF);
     bool wasAbove = false;
-    if (startSC.x > 0.004 && startSC.x < 0.996 && startSC.y > 0.004 && startSC.y < 0.996) {
+    if (startSC.x > 0.004 && startSC.x < 0.996 && startSC.y > 0.004 && startSC.y < 0.996
+        && startSC.z > 0.001 && startSC.z < 0.999) {
         float startMapZ = texture(shadowTex1, startSC.xy).r;
         wasAbove = (startSC.z <= startMapZ + 0.0006);
     }
@@ -182,7 +184,6 @@ vec4 traceWorldShadowReflection(
     bool hit = false;
     vec3 hitSC = vec3(0.0);
     float hitT = 0.0;
-    float hitStepLen = stepLen;
 
     for (int i = 0; i < RT_STEPS; i++) {
         vec3 sampleFeet = startFeet + worldRefl * t;
@@ -237,7 +238,6 @@ vec4 traceWorldShadowReflection(
                         hit = true;
                         hitSC = bestSC;
                         hitT = bestT;
-                        hitStepLen = stepLen;
                         break;
                     }
                 }

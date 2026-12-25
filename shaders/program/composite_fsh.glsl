@@ -132,7 +132,7 @@ void main() {
     float directVis = 1.0;
     float ambScale  = INV_PI * 1.25;
 #else
-    float skyVis    = pow(skyLight, 1.4);
+    float skyVis    = safePow(skyLight, 1.4);
     float directVis = skyVis;
     float ambScale  = 1.0;
 #endif
@@ -141,9 +141,13 @@ void main() {
     // 1. Physical Biome-Aware Water Shading (Beer-Lambert + Refraction + Hybrid RT/SSR)
     // --------------------------------------------------------------------------
     if (matId == MAT_WATER) {
-        bool fromBelow = (isEyeInWater == 1) && (dot(worldGeoN, worldV) < 0.0);
-        vec3 N  = fromBelow ? -worldSurfN : worldSurfN;
-        vec3 vN = fromBelow ? -viewSurfN  : viewSurfN;
+        // Support both two-sided top water quads (+Y) and explicit underside quads (-Y) when submerged!
+        bool fromBelow = (isEyeInWater == 1) && (abs(worldGeoN.y) > 0.5) && (frontFeet.y > 0.0);
+        bool flipN     = dot(worldGeoN, worldV) < 0.0;
+        vec3 N     = flipN ? -worldSurfN : worldSurfN;
+        vec3 vN    = flipN ? -viewSurfN  : viewSurfN;
+        vec3 wGeoN = flipN ? -worldGeoN  : worldGeoN;
+        vec3 vGeoN = flipN ? -viewGeoN   : viewGeoN;
 
         float waterThickness = (backDepth >= 0.9998)
             ? 32.0
@@ -152,10 +156,10 @@ void main() {
             ? 32.0
             : max(frontFeet.y - backFeet.y, 0.0);
 
-        // Screen-space underwater refraction (guarded against shoreline/hand/sky bleed)
+        // Screen-space underwater refraction (guarded against shoreline/hand/sky/non-water bleed)
         vec2 refractUV = texcoord;
 #ifdef WATER_REFRACTION
-        vec2 waveDelta = (viewSurfN - viewGeoN).xy;
+        vec2 waveDelta = (vN - vGeoN).xy;
         float viewLen = max(length(frontView) * 0.08, 1.0);
         float refractScale = fromBelow
             ? clamp(0.018 / viewLen, 0.002, 0.022)
@@ -167,7 +171,10 @@ void main() {
                 refractUV = candidateUV;
             }
         } else {
-            if (candBackDepth > frontDepth + 0.0001 && candBackDepth < 0.9998 && !isHandDepth(candBackDepth) && texture(colortex7, candidateUV).a > 0.5) {
+            vec4 candTrans = texture(colortex7, candidateUV);
+            int candMatId = int(floor(candTrans.b * 255.0 + 0.5));
+            if (candBackDepth > frontDepth + 0.0001 && candBackDepth < 0.9998 && !isHandDepth(candBackDepth)
+                && candTrans.a > 0.5 && candMatId == MAT_WATER) {
                 refractUV = candidateUV;
                 vec3 refrBackView = screenToView(vec3(refractUV, candBackDepth), gbufferProjectionInverse);
                 waterThickness = max(length(refrBackView - frontView), 0.02);
@@ -183,7 +190,7 @@ void main() {
 
         vec3 hemiWaterAmb = mix(atm.ambientGround, atm.ambientSky, 0.72) * ambScale;
         vec3 waterLight = (hemiWaterAmb * 0.88 + atm.directColor * (0.28 + 0.72 * shadowVis) * 0.42 * directVis) * skyVis
-                        + vec3(1.0, 0.62, 0.28) * pow(blockLight, 2.2) * 1.25
+                        + vec3(1.0, 0.62, 0.28) * safePow(blockLight, 2.2) * 1.25
                         + vec3(0.015, 0.028, 0.038);
 
         vec3 bodyColor;
@@ -194,8 +201,8 @@ void main() {
             bodyColor = refractedBg * transmittance + scatterCol * waterLight * (1.0 - transmittance);
 
             // Sunlit biome-tinted wave-crest subsurface glow
-            float crestSSS = pow(saturate(dot(worldV, -atm.lightDir)), 4.5) * saturate(1.0 - N.y + 0.12) * 2.2;
-            crestSSS += pow(saturate(dot(N, atm.lightDir)), 2.0) * 0.18;
+            float crestSSS = safePow(saturate(dot(worldV, -atm.lightDir)), 4.5) * saturate(1.0 - N.y + 0.12) * 2.2;
+            crestSSS += safePow(saturate(dot(N, atm.lightDir)), 2.0) * 0.18;
             bodyColor += crestTint * atm.directColor * shadowVis * directVis * crestSSS * (1.0 - exp(-waterThickness * 0.8)) * 0.35;
         }
 
@@ -205,7 +212,7 @@ void main() {
 
         vec4 ssr = vec4(0.0);
 #ifdef SSR_REFLECTIONS
-        ssr = traceSSR(colortex0, depthtex1, frontView, fromBelow ? -viewGeoN : viewGeoN, viewRefl, gbufferProjection, gbufferProjectionInverse, dither);
+        ssr = traceSSR(colortex0, depthtex1, frontView, vGeoN, viewRefl, gbufferProjection, gbufferProjectionInverse, dither);
 #endif
 
         vec3 reflection;
@@ -218,7 +225,7 @@ void main() {
 #ifdef RT_REFLECTIONS
                 worldRT = traceWorldShadowReflection(
                     shadowtex1, shadowcolor0, shadowcolor1,
-                    frontFeet, worldGeoN, worldRefl, atm,
+                    frontFeet, wGeoN, worldRefl, atm,
                     shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, dither
                 );
 #endif
@@ -230,7 +237,7 @@ void main() {
                         skyRefl = skyRefl * (1.0 - reflClouds.a) + reflClouds.rgb * skyVis;
                     }
                     skyRefl += atm.ambientGround * 0.14 * (1.0 - skyVis)
-                             + vec3(1.0, 0.62, 0.28) * pow(blockLight, 2.2) * 0.28 * (1.0 - skyVis * 0.7);
+                             + vec3(1.0, 0.62, 0.28) * safePow(blockLight, 2.2) * 0.28 * (1.0 - skyVis * 0.7);
                 }
                 envRefl = mix(skyRefl, worldRT.rgb, worldRT.a);
             }
@@ -255,17 +262,16 @@ void main() {
         vec3 glitter = atm.directColor * min(sunSpec, 18.0) * shadowVis * directVis * (fromBelow ? 0.0 : 1.0);
 
         if (!fromBelow && blockLight > 0.08) {
-            float waveFacet = pow(saturate(1.0 - abs(dot(N, worldV) - 0.35)), 4.0) * saturate(1.0 - N.y + 0.12) * 3.0;
+            float waveFacet = safePow(saturate(1.0 - abs(dot(N, worldV) - 0.35)), 4.0) * saturate(1.0 - N.y + 0.12) * 3.0;
             float fireFlicker = 0.92 + 0.08 * sin(frameTimeCounter * 8.1 + worldPos.x * 0.9);
-            glitter += vec3(1.0, 0.56, 0.18) * pow(blockLight, 2.1) * waveFacet * fresnel * fireFlicker * 1.35;
+            glitter += vec3(1.0, 0.56, 0.18) * safePow(blockLight, 2.1) * waveFacet * fresnel * fireFlicker * 1.35;
         }
 
         vec3 waterCol = mix(bodyColor, reflection, saturate(fresnel)) + glitter;
 
-        // Delicate Broken-Up Lacy Shoreline Contact (eliminates thick milky white edge band!)
-        // Uses vertical water depth so vertical sand walls don't create a wide solid white border.
+        // Delicate Broken-Up Lacy Shoreline Contact (strictly on top water faces, never underside!)
 #ifdef WATER_FOAM
-        if (!fromBelow && abs(worldGeoN.y) > 0.5) {
+        if (!fromBelow && worldGeoN.y > 0.5) {
             float contactDepth = min(waterThickness, max(verticalDepth, 0.02) * 1.35);
             if (contactDepth < 0.18) {
                 float f1 = valueNoise2D(worldPos.xz * 7.5 + vec2(frameTimeCounter * 0.38, -frameTimeCounter * 0.28));
@@ -276,7 +282,7 @@ void main() {
                 float foamMask = edgeBand * smoothstep(0.60, 0.86, lace);
                 float weatherBoost = mix(0.22, 0.38, rainStrength) * biomeFoamScale;
                 vec3 foamLight = (hemiWaterAmb * 0.88 + atm.directColor * shadowVis * 0.32 * directVis) * skyVis
-                               + vec3(1.0, 0.62, 0.28) * pow(blockLight, 2.2) * 1.10
+                               + vec3(1.0, 0.62, 0.28) * safePow(blockLight, 2.2) * 1.10
                                + vec3(0.025);
                 // Water-tinted translucent meniscus froth instead of chalky opaque white!
                 vec3 foamCol = mix(scatterCol * 2.2 + vec3(0.55), vec3(0.84, 0.92, 0.96), 0.62) * foamLight;
@@ -292,9 +298,11 @@ void main() {
     // --------------------------------------------------------------------------
     // 2. Translucent Stained Glass, Ice, Slime & Nether Portal
     // --------------------------------------------------------------------------
-    vec3 N = worldSurfN;
-    if (dot(N, worldV) < 0.0) N = -N;
-    vec3 vN = worldDirToView(N, gbufferModelView);
+    bool flipTransN = dot(worldSurfN, worldV) < 0.0;
+    vec3 N     = flipTransN ? -worldSurfN : worldSurfN;
+    vec3 vN    = worldDirToView(N, gbufferModelView);
+    vec3 wGeoN = (dot(worldGeoN, worldV) < 0.0) ? -worldGeoN : worldGeoN;
+    vec3 vGeoN = worldDirToView(wGeoN, gbufferModelView);
 
     float opacity = saturate(transAlbedo.a);
     vec3 tint = transAlbedo.rgb;
@@ -304,13 +312,13 @@ void main() {
     vec3 hemiAmb = mix(atm.ambientGround, atm.ambientSky, N.y * 0.5 + 0.5) * ambScale;
     vec3 surfLight = hemiAmb * skyVis
                    + atm.directColor * saturate(dot(N, atm.lightDir)) * shadowVis * directVis * 0.55
-                   + vec3(1.0, 0.65, 0.32) * pow(blockLight, 2.2) * 1.8
+                   + vec3(1.0, 0.65, 0.32) * safePow(blockLight, 2.2) * 1.8
                    + vec3(0.025);
 
     vec3 surfaceCol = tint * surfLight;
 
     if (matId == MAT_ICE || matId == MAT_SLIME) {
-        float sss = pow(saturate(dot(worldV, -atm.lightDir)), 3.0) * 0.45 + 0.18;
+        float sss = safePow(saturate(dot(worldV, -atm.lightDir)), 3.0) * 0.45 + 0.18;
         surfaceCol += tint * atm.directColor * shadowVis * directVis * sss * 0.45;
     }
 
@@ -321,7 +329,7 @@ void main() {
         float pt = mod(frameTimeCounter, 3600.0) * 0.75;
         float warp1 = fbm2D(pUV * 1.45 + vec2(pt * 0.45, -pt * 0.65), 3);
         float warp2 = fbm2D(pUV * 2.75 + vec2(warp1 * 1.35 - pt * 0.55, warp1 * 1.15 + pt * 0.40), 3);
-        float ribbon = pow(saturate(1.0 - abs(warp2 * 2.0 - 1.0)), 2.8);
+        float ribbon = safePow(saturate(1.0 - abs(warp2 * 2.0 - 1.0)), 2.8);
         float energy = smoothstep(0.28, 0.86, warp1 * 0.55 + warp2 * 0.45);
         float pulse  = 0.88 + 0.14 * sin(pt * 3.8 + warp1 * 6.0);
 
@@ -347,7 +355,7 @@ void main() {
     vec3 worldRefl = viewDirToWorld(viewRefl, gbufferModelViewInverse);
     vec4 ssr = vec4(0.0);
 #ifdef SSR_REFLECTIONS
-    ssr = traceSSR(colortex0, depthtex1, frontView, viewGeoN, viewRefl, gbufferProjection, gbufferProjectionInverse, dither);
+    ssr = traceSSR(colortex0, depthtex1, frontView, vGeoN, viewRefl, gbufferProjection, gbufferProjectionInverse, dither);
 #endif
 
     vec3 envRefl = vec3(0.0);
@@ -356,7 +364,7 @@ void main() {
 #ifdef RT_REFLECTIONS
         worldRT = traceWorldShadowReflection(
             shadowtex1, shadowcolor0, shadowcolor1,
-            frontFeet, worldGeoN, worldRefl, atm,
+            frontFeet, wGeoN, worldRefl, atm,
             shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, dither
         );
 #endif
@@ -364,7 +372,7 @@ void main() {
         if (worldRT.a < 0.995) {
             skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, false) * skyVis
                     + atm.ambientGround * 0.14 * (1.0 - skyVis)
-                    + vec3(1.0, 0.62, 0.28) * pow(blockLight, 2.2) * 0.25 * (1.0 - skyVis * 0.6);
+                    + vec3(1.0, 0.62, 0.28) * safePow(blockLight, 2.2) * 0.25 * (1.0 - skyVis * 0.6);
         }
         envRefl = mix(skyRefl, worldRT.rgb, worldRT.a);
     }

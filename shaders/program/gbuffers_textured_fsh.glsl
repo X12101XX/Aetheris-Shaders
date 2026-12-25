@@ -41,7 +41,7 @@ void main() {
     atm = applyNetherBiomeMood(atm, fogColor);
 
     vec3 albedo = srgbToLinear(tex.rgb);
-    float blockLight = pow(lmcoord.x, 2.2);
+    float blockLight = safePow(lmcoord.x, 2.2);
     float lum = luminance(tex.rgb);
     float maxC = maxOf(tex.rgb);
     float sat = (maxC - minOf(tex.rgb)) / max(maxC, 1e-4);
@@ -65,7 +65,7 @@ void main() {
                   + torchCol * blockLight
                   + vec3(0.045) * float(NETHER_BRIGHTNESS);
 #else
-    float skyLight = pow(lmcoord.y, 1.35);
+    float skyLight = safePow(lmcoord.y, 1.35);
     vec3 torchCol = mix(vec3(1.0, 0.72, 0.42), vec3(1.0, 0.54, 0.20), clamp(BLOCKLIGHT_WARMTH * 0.65, 0.0, 1.0)) * 2.5;
     vec3 lighting = (atm.ambientSky * 0.95 + atm.directColor * 0.36) * (skyLight * INV_PI)
                   + torchCol * blockLight

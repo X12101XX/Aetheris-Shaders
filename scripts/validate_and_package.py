@@ -7,6 +7,7 @@ Requires `glslangValidator` (from glslang-tools / Vulkan SDK) on PATH.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 import subprocess
@@ -76,6 +77,24 @@ PROFILES = {
         "VOLUMETRIC_FOG": True,
         "BIOME_WATER": True,
         "LIGHTNING_EFFECTS": True,
+    },
+    "HARD_CAUSTICS": {
+        "SHADOW_QUALITY": 0,
+        "COLORED_SHADOWS": False,
+        "WATER_CAUSTICS": True,
+        "CHROMATIC_CAUSTICS": True,
+        "WATER_STYLE": 1,
+        "TONEMAP_OPERATOR": 1,
+        "PUDDLE_MODE": 2,
+    },
+    "HARD_COLORED": {
+        "SHADOW_QUALITY": 0,
+        "COLORED_SHADOWS": True,
+        "WATER_CAUSTICS": True,
+        "VOLUMETRIC_CLOUDS": False,
+        "PLANAR_CLOUDS": True,
+        "VOLUMETRIC_FOG": False,
+        "VOLUMETRIC_LIGHT": True,
     },
     "ALL_OFF": {
         "SHADOW_QUALITY": 0,
@@ -183,19 +202,37 @@ def run_static_audits() -> list:
     with open(settings_path, "r", encoding="utf-8") as f:
         s_src = f.read()
 
-    toggles, defined = set(), set()
+    toggles, defined, option_ranges = set(), set(), {}
     for line in s_src.splitlines():
+        rng_m = re.search(r"//\s*\[([^\]]+)\]", line)
+        rng_vals = rng_m.group(1).split() if rng_m else None
+
         m = re.match(r"^\s*#define\s+([A-Za-z0-9_]+)(?:\s+([^\s/]+))?", line)
         if m and m.group(1) != "AETHERIS_SETTINGS_GLSL":
-            defined.add(m.group(1))
-            if m.group(2) is None:
-                toggles.add(m.group(1))
-        mc = re.match(r"^\s*const\s+(?:int|float|bool)\s+([A-Za-z0-9_]+)\s*=", line)
+            name, default_val = m.group(1), m.group(2)
+            defined.add(name)
+            if default_val is None:
+                toggles.add(name)
+            elif rng_vals is not None:
+                option_ranges[name] = rng_vals
+                if default_val not in rng_vals:
+                    errors.append(
+                        f"settings.glsl: default {name}={default_val} not in allowed range {rng_vals}"
+                    )
+        mc = re.match(r"^\s*const\s+(?:int|float|bool)\s+([A-Za-z0-9_]+)\s*=\s*([^\s;]+)\s*;", line)
         if mc and not mc.group(1).startswith("MAT_"):
-            defined.add(mc.group(1))
+            name, default_val = mc.group(1), mc.group(2)
+            defined.add(name)
+            if rng_vals is not None:
+                option_ranges[name] = rng_vals
+                if default_val not in rng_vals:
+                    errors.append(
+                        f"settings.glsl: default {name}={default_val} not in allowed range {rng_vals}"
+                    )
 
-    # 1. GLSL syntax, Vulkan/Core compatibility, Iris option scanner, RENDERTARGETS
+    # 1. GLSL syntax, Vulkan/Core compatibility, Iris option scanner, RENDERTARGETS & orphan stage detection
     for dp, _, fns in os.walk(SHADERS_ROOT):
+        fset = set(fns)
         for fn in sorted(fns):
             if not fn.endswith((".vsh", ".fsh", ".glsl")):
                 continue
@@ -209,6 +246,9 @@ def run_static_audits() -> list:
                 first = next((l.strip() for l in raw.splitlines() if l.strip()), "")
                 if first != "#version 330 compatibility":
                     errors.append(f"{rel_posix}: bad #version {first!r}")
+                mate = fn[:-4] + (".fsh" if fn.endswith(".vsh") else ".vsh")
+                if mate not in fset:
+                    errors.append(f"{rel_posix}: orphan shader stage missing paired '{mate}'")
 
             clean = strip_comments(raw)
             for pat, lbl in DEPRECATED_PATTERNS:
@@ -237,7 +277,7 @@ def run_static_audits() -> list:
                     if locs != list(range(len(tgts))):
                         errors.append(f"{rel_posix}: RENDERTARGETS {tgts} != layout outs {locs}")
 
-    # 2. shaders.properties <-> settings.glsl <-> localization 1-to-1 parity
+    # 2. shaders.properties <-> settings.glsl <-> localization 1-to-1 parity & range checks
     with open(os.path.join(SHADERS_ROOT, "shaders.properties"), "r", encoding="utf-8") as f:
         p_src = f.read()
     prop_opts = set()
@@ -245,9 +285,23 @@ def run_static_audits() -> list:
         for tok in m.group(1).split():
             if not tok.startswith("["):
                 prop_opts.add(tok)
-    for m in re.finditer(r"^\s*profile\.[A-Z0-9_]+\s*=\s*(.+)$", p_src, re.M):
-        for tok in m.group(1).split():
-            prop_opts.add(tok.split("=")[0].lstrip("!"))
+    for m in re.finditer(r"^\s*(profile\.[A-Z0-9_]+)\s*=\s*(.+)$", p_src, re.M):
+        prof_name = m.group(1)
+        for tok in m.group(2).split():
+            if "=" in tok:
+                opt, val = tok.split("=", 1)
+                prop_opts.add(opt)
+                if opt in option_ranges and val not in option_ranges[opt]:
+                    errors.append(
+                        f"shaders.properties ({prof_name}): {opt}={val} not in allowed range {option_ranges[opt]}"
+                    )
+            else:
+                opt = tok.lstrip("!")
+                prop_opts.add(opt)
+                if opt in defined and opt not in toggles:
+                    errors.append(
+                        f"shaders.properties ({prof_name}): '{tok}' used as boolean toggle but '{opt}' is a value option"
+                    )
 
     miss_s = prop_opts - defined
     if miss_s:
@@ -264,28 +318,45 @@ def run_static_audits() -> list:
             errors.append(f"Missing in {lang}: {sorted(prop_opts - lo)}")
         if lo - prop_opts:
             errors.append(f"Extra in {lang}: {sorted(lo - prop_opts)}")
+        for k in sorted(keys):
+            if k.startswith("value."):
+                parts = k.split(".", 2)
+                if len(parts) == 3:
+                    _, opt, val = parts
+                    if opt not in option_ranges:
+                        errors.append(f"{lang}: value key '{k}' references unknown value option '{opt}'")
+                    elif val not in option_ranges[opt]:
+                        errors.append(
+                            f"{lang}: value key '{k}' has value '{val}' outside {option_ranges[opt]}"
+                        )
     if lkeys["en_US.lang"] != lkeys["zh_CN.lang"]:
         errors.append(
             f"Lang mismatch: en-zh={sorted(lkeys['en_US.lang'] - lkeys['zh_CN.lang'])} "
             f"zh-en={sorted(lkeys['zh_CN.lang'] - lkeys['en_US.lang'])}"
         )
 
-    # 3. block.properties duplicate check
-    with open(os.path.join(SHADERS_ROOT, "block.properties"), "r", encoding="utf-8") as f:
-        bp = re.sub(r"\\\r?\n", " ", f.read())
-    seen = {}
-    for line in bp.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
+    # 3. block.properties & entity.properties duplicate & syntax check
+    for prop_file, prefix in (("block.properties", "block"), ("entity.properties", "entity")):
+        prop_path = os.path.join(SHADERS_ROOT, prop_file)
+        if not os.path.isfile(prop_path):
             continue
-        m = re.match(r"^block\.(\d+)\s*=\s*(.+)$", line)
-        if not m:
-            errors.append(f"block.properties unrecognized line: {line[:60]}")
-            continue
-        for tok in m.group(2).split():
-            if tok in seen:
-                errors.append(f"Duplicate block '{tok}' in block.{seen[tok]} and block.{m.group(1)}")
-            seen[tok] = m.group(1)
+        with open(prop_path, "r", encoding="utf-8") as f:
+            bp = re.sub(r"\\\r?\n", " ", f.read())
+        seen = {}
+        for line in bp.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            m = re.match(rf"^{prefix}\.(\d+)\s*=\s*(.+)$", line)
+            if not m:
+                errors.append(f"{prop_file} unrecognized line: {line[:60]}")
+                continue
+            for tok in m.group(2).split():
+                if tok in seen:
+                    errors.append(
+                        f"Duplicate {prefix} '{tok}' in {prefix}.{seen[tok]} and {prefix}.{m.group(1)}"
+                    )
+                seen[tok] = m.group(1)
 
     return errors
 
@@ -298,28 +369,40 @@ def run_glslang_links() -> int:
             if fn.endswith(".vsh") and (fn[:-4] + ".fsh") in fset:
                 pairs.append((os.path.join(dp, fn), os.path.join(dp, fn[:-4] + ".fsh")))
 
+    preprocessed_pairs = []
+    for vsh, fsh in pairs:
+        rel = os.path.relpath(vsh, SHADERS_ROOT)[:-4]
+        preprocessed_pairs.append((rel, preprocess(vsh), preprocess(fsh)))
+
     print(f"Linking {len(pairs)} shader pairs x {len(PROFILES)} profiles = {len(pairs) * len(PROFILES)} links...")
     fails = 0
+    max_workers = min(8, os.cpu_count() or 4)
     with tempfile.TemporaryDirectory() as td:
-        for pn, ov in PROFILES.items():
-            pf = 0
-            for vsh, fsh in pairs:
-                rel = os.path.relpath(vsh, SHADERS_ROOT)[:-4]
-                ve = apply_overrides(preprocess(vsh), ov) if ov else preprocess(vsh)
-                fe = apply_overrides(preprocess(fsh), ov) if ov else preprocess(fsh)
-                sn = rel.replace(os.sep, "__")
-                vp, fp = os.path.join(td, sn + ".vert"), os.path.join(td, sn + ".frag")
-                with open(vp, "w", encoding="utf-8", newline="\n") as out:
-                    out.write(ve)
-                with open(fp, "w", encoding="utf-8", newline="\n") as out:
-                    out.write(fe)
-                proc = subprocess.run(["glslangValidator", "-l", vp, fp], capture_output=True, text=True)
-                out_txt = (proc.stdout + "\n" + proc.stderr).strip()
-                if proc.returncode != 0 or "WARNING:" in out_txt or "ERROR:" in out_txt:
-                    print(f"[FAIL] [{pn}] {rel}\n{out_txt}")
-                    fails += 1
-                    pf += 1
-            print(f"  {pn:16s}: {'PASS' if pf == 0 else f'{pf} FAILED'} ({len(pairs)} programs)")
+        def check_one(args):
+            pn, ov, rel, v_raw, f_raw = args
+            ve = apply_overrides(v_raw, ov) if ov else v_raw
+            fe = apply_overrides(f_raw, ov) if ov else f_raw
+            sn = f"{pn}__{rel.replace(os.sep, '__')}"
+            vp, fp = os.path.join(td, sn + ".vert"), os.path.join(td, sn + ".frag")
+            with open(vp, "w", encoding="utf-8", newline="\n") as out:
+                out.write(ve)
+            with open(fp, "w", encoding="utf-8", newline="\n") as out:
+                out.write(fe)
+            proc = subprocess.run(["glslangValidator", "-l", vp, fp], capture_output=True, text=True)
+            out_txt = (proc.stdout + "\n" + proc.stderr).strip()
+            failed = proc.returncode != 0 or "WARNING:" in out_txt or "ERROR:" in out_txt
+            return pn, rel, failed, out_txt
+
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            for pn, ov in PROFILES.items():
+                tasks = [(pn, ov, rel, vr, fr) for rel, vr, fr in preprocessed_pairs]
+                pf = 0
+                for _, rel, failed, out_txt in pool.map(check_one, tasks):
+                    if failed:
+                        print(f"[FAIL] [{pn}] {rel}\n{out_txt}")
+                        fails += 1
+                        pf += 1
+                print(f"  {pn:16s}: {'PASS' if pf == 0 else f'{pf} FAILED'} ({len(pairs)} programs)")
     print(f"TOTAL LINK FAILURES: {fails}")
     return fails
 

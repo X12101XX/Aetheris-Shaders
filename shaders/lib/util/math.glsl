@@ -49,6 +49,16 @@ vec3 linearToSrgb(vec3 c) {
     return mix(vec3(0.0), pow(max(safe, vec3(1e-7)), vec3(1.0 / 2.2)), greaterThan(safe, vec3(0.0)));
 }
 
+// Driver-safe pow() for Vulkan/OpenGL/Metal (prevents NaN when base <= 0.0)
+float safePow(float x, float y) {
+    return x > 0.0 ? pow(max(x, 1e-7), y) : 0.0;
+}
+
+vec3 safePow(vec3 x, vec3 y) {
+    vec3 safe = max(x, vec3(0.0));
+    return mix(vec3(0.0), pow(max(safe, vec3(1e-7)), y), greaterThan(safe, vec3(0.0)));
+}
+
 // ------------------------------------------------------------------------------
 // Octahedral Unit Vector Encoding (packs 3D normal into vec2 in [0, 1])
 // ------------------------------------------------------------------------------

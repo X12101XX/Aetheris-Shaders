@@ -89,6 +89,16 @@ void main() {
     vec4 matLight = texture(colortex2, texcoord);
     vec4 pbrRaw   = texture(colortex3, texcoord);
 
+    // Precompute world-space normal derivatives in uniform control flow (before any early return)
+    // so Specular AA is 100% free of Vulkan/OpenGL silhouette derivative UB!
+    vec3 viewSurfN  = decodeNormal(normData.xy);
+    vec3 viewGeoN   = decodeNormal(normData.zw);
+    vec3 worldSurfN = viewDirToWorld(viewSurfN, gbufferModelViewInverse);
+    vec3 worldGeoN  = viewDirToWorld(viewGeoN, gbufferModelViewInverse);
+    vec3 dSurfNdx = dFdx(worldSurfN);
+    vec3 dSurfNdy = dFdy(worldSurfN);
+    float surfNormalVar = dot(dSurfNdx, dSurfNdx) + dot(dSurfNdy, dSurfNdy);
+
 #ifdef DIMENSION_END
     vec3 endLightView = dot(shadowLightPosition, shadowLightPosition) > 0.01 ? shadowLightPosition : sunPosition;
     vec3 sunDir  = viewDirToWorld(safeNormalize(endLightView), gbufferModelViewInverse);
@@ -138,11 +148,6 @@ void main() {
     vec3 worldPos = feetPos + cameraPosition;
     float viewDist = length(feetPos);
 
-    vec3 viewSurfN  = decodeNormal(normData.xy);
-    vec3 viewGeoN   = decodeNormal(normData.zw);
-    vec3 worldSurfN = viewDirToWorld(viewSurfN, gbufferModelViewInverse);
-    vec3 worldGeoN  = viewDirToWorld(viewGeoN, gbufferModelViewInverse);
-
     vec3 V = safeNormalize(-feetPos);
     MaterialPBR mat = unpackMaterial(albedoLinear, pbrRaw, matId);
 
@@ -184,8 +189,8 @@ void main() {
     // Dynamic rain wetness, puddles & expanding raindrop ripples (skip hand)
     if (!isHand) {
         applyRainPuddles(mat, worldSurfN, worldGeoN, worldPos, skyLight, wetness, rainStrength, frameTimeCounter, matId);
-        // Apply Geometric Specular Anti-Aliasing (eliminates distant sparkling when looking down from the sky!)
-        mat.roughness = applySpecularAA(mat.roughness, worldSurfN, viewDist);
+        // Apply Geometric Specular Anti-Aliasing (uses uniform-control-flow precomputed normal variance)
+        mat.roughness = applySpecularAAFromVariance(mat.roughness, surfNormalVar, viewDist);
     }
 
     // Bilateral-filtered GTAO + Screen-Space Contact Shadows
@@ -245,7 +250,7 @@ void main() {
 #if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
     float skyVis = 1.0;
 #else
-    float skyVis = pow(skyLight, 1.38);
+    float skyVis = safePow(skyLight, 1.38);
 #endif
     float hemiUp = worldSurfN.y * 0.5 + 0.5;
     vec3 skyBounce = mix(atm.ambientGround, atm.ambientSky, hemiUp);
@@ -295,7 +300,7 @@ void main() {
     // --------------------------------------------------------------------------
     // 5. Physical Blocklight, Dual-Hand Light & Dynamic Thunderstorm Lightning Flash!
     // --------------------------------------------------------------------------
-    float blCurve = pow(blockLight, 2.30) * 3.0 + pow(blockLight, 5.2) * 4.6;
+    float blCurve = safePow(blockLight, 2.30) * 3.0 + safePow(blockLight, 5.2) * 4.6;
     float flicker = 0.95 + 0.05 * sin(frameTimeCounter * 7.6 + worldPos.x * 0.55) * cos(frameTimeCounter * 5.1 - worldPos.z * 0.55);
     vec3 torchBase = mix(vec3(1.00, 0.76, 0.48), vec3(1.00, 0.50, 0.16), clamp(BLOCKLIGHT_WARMTH * 0.68, 0.0, 1.0));
     float dayMask = mix(1.0, 0.56, atm.dayFactor * skyVis * (1.0 - rainStrength * 0.6));

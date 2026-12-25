@@ -49,6 +49,16 @@ layout(location = 0) out vec4 outColor;
 void main() {
     vec3 color = texture(colortex0, texcoord).rgb;
     float depth = texture(depthtex0, texcoord).r;
+    vec4 normEnc = texture(colortex1, texcoord);
+
+    // Precompute normal derivatives in uniform control flow (before any early return)
+    vec3 viewN    = decodeNormal(normEnc.xy);
+    vec3 viewGeoN = decodeNormal(normEnc.zw);
+    vec3 worldN    = viewDirToWorld(viewN, gbufferModelViewInverse);
+    vec3 worldGeoN = viewDirToWorld(viewGeoN, gbufferModelViewInverse);
+    vec3 dNdx = dFdx(worldN);
+    vec3 dNdy = dFdy(worldN);
+    float normalVar = dot(dNdx, dNdx) + dot(dNdy, dNdy);
 
     // Skip sky and first-person hand (strict HAND_DEPTH_THRESHOLD = 0.565!)
     if (depth >= 0.9999 || isHandDepth(depth)) {
@@ -72,15 +82,10 @@ void main() {
     vec3 feetPos = viewToFeet(viewPos, gbufferModelViewInverse);
     float viewDist = length(feetPos);
     vec3 viewDir = safeNormalize(viewPos);
-    vec4 normEnc = texture(colortex1, texcoord);
-    vec3 viewN    = decodeNormal(normEnc.xy);
-    vec3 viewGeoN = decodeNormal(normEnc.zw);
-    vec3 worldN    = viewDirToWorld(viewN, gbufferModelViewInverse);
-    vec3 worldGeoN = viewDirToWorld(viewGeoN, gbufferModelViewInverse);
 
     // Distance-damped specular roughness prevents distant terrain reflection shimmer from the sky
     float baseRoughness = clamp(sq(1.0 - smoothness), 0.015, 1.0);
-    float roughness = applySpecularAA(baseRoughness, worldN, viewDist);
+    float roughness = applySpecularAAFromVariance(baseRoughness, normalVar, viewDist);
     float effSmooth = saturate(1.0 - sqrt(roughness));
 
     // Fast skip for matte/rough surfaces (only runs reflection rays on glossy/wet/metal/obsidian blocks)
@@ -156,15 +161,15 @@ void main() {
             float reflUp = worldRefl.y * 0.5 + 0.5;
             vec3 cavernAmbRad = mix(atm.ambientGround * 0.55, atm.ambientSky * 0.48, smoothstep(0.18, 0.82, reflUp)) * INV_PI;
             skyFallback = max(netherSky, cavernAmbRad) * (0.72 + 0.28 * blockLight)
-                        + vec3(1.0, 0.55, 0.20) * pow(blockLight, 2.0) * 0.45;
+                        + vec3(1.0, 0.55, 0.20) * safePow(blockLight, 2.0) * 0.45;
 #elif defined(DIMENSION_END)
             vec3 endSky = min(computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, effSmooth > 0.62), vec3(2.2));
             float reflUp = worldRefl.y * 0.5 + 0.5;
             vec3 endBounce = mix(atm.ambientGround * 0.52, atm.ambientSky * 0.64, reflUp) * INV_PI;
-            skyFallback = max(endSky, endBounce) + vec3(1.0, 0.66, 0.38) * pow(blockLight, 2.1) * 0.36;
+            skyFallback = max(endSky, endBounce) + vec3(1.0, 0.66, 0.38) * safePow(blockLight, 2.1) * 0.36;
 #else
             // Smooth indoor sky occlusion: blocks in enclosed caves/rooms never reflect bright blue sky!
-            float skyVis = pow(saturate(skyLight), 1.95);
+            float skyVis = safePow(saturate(skyLight), 1.95);
             // Grazing downward reflection rays on vertical walls (like Obsidian portals!) see ground bounce, not sky
             float upMask = smoothstep(-0.18, 0.22, worldRefl.y);
             bool showCelestials = effSmooth > 0.88;
@@ -178,7 +183,7 @@ void main() {
             vec3 softSky = mix(atm.ambientSky * INV_PI * 1.15, skyRefl, smoothstep(0.45, 0.90, effSmooth));
             vec3 groundBounce = atm.ambientGround * INV_PI * mix(0.42, 0.92, skyVis);
             skyFallback = mix(groundBounce, softSky * skyVis + groundBounce * (1.0 - skyVis), upMask)
-                        + vec3(1.0, 0.58, 0.22) * pow(blockLight, 2.0) * 0.38 * (1.0 - skyVis * 0.55);
+                        + vec3(1.0, 0.58, 0.22) * safePow(blockLight, 2.0) * 0.38 * (1.0 - skyVis * 0.55);
 #endif
         }
 

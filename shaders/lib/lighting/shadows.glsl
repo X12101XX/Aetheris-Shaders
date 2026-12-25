@@ -20,7 +20,7 @@ float evaluateCausticWeb(vec2 uv, float time) {
 
     float ridge1 = 1.0 - abs(w1) * 0.45;
     float ridge2 = 1.0 - abs(w2) * 0.45;
-    return pow(saturate(ridge1 * ridge2 * 1.16), 3.4);
+    return safePow(saturate(ridge1 * ridge2 * 1.16), 3.4);
 }
 
 // Animated Dual-Layer Refracted Water Caustics (scalar backward-compatible helper)
@@ -56,6 +56,49 @@ vec3 computeWaterCausticsRGB(vec3 worldPos, vec3 lightDir, float time) {
     float c = evaluateCausticWeb(uv, time) * 1.60 * elevFade;
     return vec3(0.48, 0.85, 1.0) * c;
 #endif
+}
+
+// Evaluate single shadow tap (opaque depth + independent stained-glass / water-caustics translucency)
+vec3 evaluateShadowTap(
+    sampler2D shadowTex0,
+    sampler2D shadowTex1,
+    sampler2D shadowCol0,
+    vec2 sampleUV,
+    float receiverDepth,
+    inout float waterHit
+) {
+    float dOpaque = texture(shadowTex1, sampleUV).r;
+    if (receiverDepth > dOpaque) {
+        return vec3(0.0);
+    }
+
+    bool checkTranslucent = false;
+#ifdef COLORED_SHADOWS
+    checkTranslucent = true;
+#endif
+#ifdef WATER_CAUSTICS
+    checkTranslucent = true;
+#endif
+
+    if (checkTranslucent) {
+        float dAll = texture(shadowTex0, sampleUV).r;
+        if (receiverDepth > dAll + 0.0002) {
+            vec4 sc = texture(shadowCol0, sampleUV);
+            // Water is flagged in shadow.fsh via low alpha (~0.05) with cyan-white marker
+            if (sc.a < 0.12) {
+                waterHit += 1.0;
+                return vec3(0.76, 0.92, 1.0);
+            }
+#ifdef COLORED_SHADOWS
+            // Stained glass colored shadow transmission (clamped <= 0.96 so white glass never amplifies sun!)
+            vec3 tintLin = srgbToLinear(sc.rgb);
+            vec3 boostedTint = min(tintLin * 1.38, vec3(0.96));
+            return mix(vec3(1.0), boostedTint, clamp(sc.a * 1.18, 0.22, 0.90));
+#endif
+        }
+    }
+
+    return vec3(1.0);
 }
 
 // ------------------------------------------------------------------------------
@@ -114,10 +157,10 @@ vec3 sampleShadowMap(
     float rotAngle = dither * TAU;
 
 #if SHADOW_QUALITY == 0
-    // Hard Shadow
-    float d1 = texture(shadowTex1, shadowCoord.xy).r;
-    float opaqueLit = receiverDepth <= d1 ? 1.0 : 0.0;
-    vec3 result = vec3(opaqueLit);
+    // Hard Shadow (still supports colored stained-glass shadows and underwater caustics!)
+    float waterHit = 0.0;
+    vec3 result = evaluateShadowTap(shadowTex0, shadowTex1, shadowCol0, shadowCoord.xy, receiverDepth, waterHit);
+    isUnderWaterShadow = waterHit;
 #else
 
     // Determine PCF filter radius (fixed for PCF, blocker-distance scaled for PCSS!)
@@ -131,17 +174,22 @@ vec3 sampleShadowMap(
     float avgBlockerDepth = 0.0;
     float blockerCount = 0.0;
     bool hasTranslucentBlocker = false;
+    bool needTranslucentCheck = false;
+#ifdef COLORED_SHADOWS
+    needTranslucentCheck = true;
+#endif
+#ifdef WATER_CAUSTICS
+    needTranslucentCheck = true;
+#endif
 
     float dCenterOpaque = texture(shadowTex1, shadowCoord.xy).r;
     if (dCenterOpaque < receiverDepth) {
         avgBlockerDepth += dCenterOpaque;
         blockerCount += 1.0;
     }
-#ifdef COLORED_SHADOWS
-    if (receiverDepth > texture(shadowTex0, shadowCoord.xy).r + 0.0002) {
+    if (needTranslucentCheck && receiverDepth > texture(shadowTex0, shadowCoord.xy).r + 0.0002) {
         hasTranslucentBlocker = true;
     }
-#endif
 
     for (int i = 0; i < BLOCKER_SAMPLES; i++) {
         vec2 off = vogelDiskSample(i, BLOCKER_SAMPLES, rotAngle) * searchRadius;
@@ -151,11 +199,9 @@ vec3 sampleShadowMap(
             avgBlockerDepth += sd;
             blockerCount += 1.0;
         }
-#ifdef COLORED_SHADOWS
-        if (!hasTranslucentBlocker && receiverDepth > texture(shadowTex0, suv).r + 0.0002) {
+        if (needTranslucentCheck && !hasTranslucentBlocker && receiverDepth > texture(shadowTex0, suv).r + 0.0002) {
             hasTranslucentBlocker = true;
         }
-#endif
     }
 
     // True early-out when completely unoccluded in both opaque & translucent shadow maps
@@ -193,39 +239,13 @@ vec3 sampleShadowMap(
     for (int i = 0; i < sampleCount; i++) {
         vec2 offset = vogelDiskSample(i, sampleCount, rotAngle) * filterRadius;
         vec2 sampleUV = clamp(shadowCoord.xy + offset, vec2(0.001), vec2(0.999));
-
-        float dOpaque = texture(shadowTex1, sampleUV).r;
-        float litOpaque = receiverDepth <= dOpaque ? 1.0 : 0.0;
-
-#ifdef COLORED_SHADOWS
-        if (litOpaque > 0.5) {
-            float dAll = texture(shadowTex0, sampleUV).r;
-            if (receiverDepth > dAll + 0.0002) {
-                // Occluded by translucent object (stained glass or water!)
-                vec4 sc = texture(shadowCol0, sampleUV);
-                // Water is flagged in shadow.fsh via low alpha (~0.05) with cyan-white marker
-                if (sc.a < 0.12) {
-                    waterHit += 1.0;
-                    // Water transmits sunlight + modulates with animated caustics below
-                    shadowAccum += vec3(0.76, 0.92, 1.0);
-                } else {
-                    // Stained glass colored shadow transmission (clamped <= 0.96 so white glass never amplifies sun!)
-                    vec3 tintLin = srgbToLinear(sc.rgb);
-                    vec3 boostedTint = min(tintLin * 1.38, vec3(0.96));
-                    vec3 glassTint = mix(vec3(1.0), boostedTint, clamp(sc.a * 1.18, 0.22, 0.90));
-                    shadowAccum += glassTint;
-                }
-            } else {
-                shadowAccum += vec3(1.0);
-            }
-        }
-#else
-        shadowAccum += vec3(litOpaque);
-#endif
+        shadowAccum += evaluateShadowTap(shadowTex0, shadowTex1, shadowCol0, sampleUV, receiverDepth, waterHit);
     }
 
     vec3 result = shadowAccum / float(sampleCount);
     isUnderWaterShadow = waterHit / float(sampleCount);
+
+#endif // SHADOW_QUALITY
 
 #ifdef WATER_CAUSTICS
     if (isUnderWaterShadow > 0.05) {
@@ -234,8 +254,6 @@ vec3 sampleShadowMap(
         result += caustRGB * isUnderWaterShadow;
     }
 #endif
-
-#endif // SHADOW_QUALITY
 
     return mix(vec3(1.0), result, distFade);
 }

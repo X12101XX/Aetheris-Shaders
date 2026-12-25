@@ -1,9 +1,12 @@
 // Minimal vanilla-like alpha blending for water, glass, ice & portals.
 #include "/lib/util/math.glsl"
+#include "/lib/util/space.glsl"
 
 uniform sampler2D colortex0;
 uniform sampler2D colortex5;
 uniform sampler2D colortex7;
+uniform sampler2D depthtex0;
+uniform sampler2D depthtex1;
 
 in vec2 texcoord;
 
@@ -14,6 +17,13 @@ void main() {
     vec4 transData = texture(colortex7, texcoord);
 
     if (transData.a < 0.5) {
+        outColor = vec4(bg, 1.0);
+        return;
+    }
+
+    float frontDepth = texture(depthtex0, texcoord).r;
+    float backDepth  = texture(depthtex1, texcoord).r;
+    if (isHandDepth(frontDepth) || frontDepth >= backDepth - 1e-6) {
         outColor = vec4(bg, 1.0);
         return;
     }

@@ -14,5 +14,5 @@ void main() {
     if (maxOf(color.rgb) * color.a < 0.04) discard;
 
     outAlbedo = vec4(srgbToLinear(color.rgb), color.a);
-    outPBR    = vec4(0.15, 0.04, 0.0, 0.0);
+    outPBR    = vec4(0.15, 0.04, 0.0, 1.0);
 }

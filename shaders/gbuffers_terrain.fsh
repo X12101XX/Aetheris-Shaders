@@ -37,8 +37,10 @@ layout(location = 2) out vec4 outMatLight;
 layout(location = 3) out vec4 outPBR;
 
 void main() {
-    vec2 uvFootprint = fwidth(texcoord);
-    vec4 texSample = texture(gtexture, texcoord);
+    vec2 dUVdx = dFdx(texcoord);
+    vec2 dUVdy = dFdy(texcoord);
+    vec2 uvFootprint = abs(dUVdx) + abs(dUVdy);
+    vec4 texSample = textureGrad(gtexture, texcoord, dUVdx, dUVdy);
     int matId = int(floor(vMatId + 0.5));
 
     // Sodium/Fabric multipart workaround: fire & soul fire lose mc_Entity IDs.
@@ -49,16 +51,18 @@ void main() {
             matId = detectedFire;
 #ifdef FIRE_EFFECTS
             // Fragment-side flame sway replaces the missing block-ID vertex wind:
-            // wiggle the flame sprite inside its quad so the silhouette flickers and leans.
+            // wiggle the flame sprite strictly inside its atlas tile so it never bleeds into neighbors.
             vec3 wpSway = mod(feetPosOut + cameraPosition, 128.0);
             float tSway = mod(frameTimeCounter, 3600.0) * 3.4;
             float swayX = sin(tSway * 1.8 + wpSway.x * 3.1 + wpSway.z * 2.7) * 0.55
                         + sin(tSway * 3.1 - wpSway.y * 2.3) * 0.28;
             float swayY = cos(tSway * 2.3 + wpSway.z * 2.1) * 0.24;
-            // Shift in atlas texels so it stays inside the animated flame frame
             vec2 invAtlas = 1.0 / max(vec2(textureSize(gtexture, 0)), vec2(16.0));
-            vec2 swayUV = texcoord + vec2(swayX, swayY) * invAtlas * 1.6;
-            vec4 swayed = texture(gtexture, swayUV);
+            vec2 tilePad = max(tileHalfSize - invAtlas * 0.5, vec2(0.0));
+            vec2 tileMin = clamp(midTexCoord - tilePad, vec2(0.0005), vec2(0.9995));
+            vec2 tileMax = clamp(midTexCoord + tilePad, vec2(0.0005), vec2(0.9995));
+            vec2 swayUV = clamp(texcoord + vec2(swayX, swayY) * invAtlas * 1.6, tileMin, tileMax);
+            vec4 swayed = textureGrad(gtexture, swayUV, dUVdx, dUVdy);
             if (swayed.a >= 0.08) {
                 texSample = swayed;
             } else {
@@ -141,7 +145,7 @@ void main() {
     }
 
 #ifdef LABPBR_SUPPORT
-    vec4 nTex = texture(normals, texcoord);
+    vec4 nTex = textureGrad(normals, texcoord, dUVdx, dUVdy);
     bool hasLabNormal = (length(nTex.xy - vec2(0.5)) > 0.008)
                      || (nTex.b < 0.992 && nTex.b > 0.004)
                      || (nTex.a < 0.992 && nTex.a > 0.004);
@@ -164,12 +168,12 @@ void main() {
         vec2 stepUV    = 0.65 * invAtlas;
         vec2 safeStep  = min(stepUV, max(tileHalfSize * 0.85, vec2(0.0)));
 
-        // Step strictly inward toward mc_midTexCoord so neighbor taps never cross atlas tile seams
+        // Step strictly inward toward mc_midTexCoord using explicit gradients (no center-block mip seam!)
         if (min(safeStep.x, safeStep.y) > 0.20 * min(invAtlas.x, invAtlas.y)) {
             vec2 signIn = vec2(texcoord.x > midTexCoord.x ? -1.0 : 1.0,
                                texcoord.y > midTexCoord.y ? -1.0 : 1.0);
-            vec4 sX = texture(gtexture, texcoord + vec2(signIn.x * safeStep.x, 0.0));
-            vec4 sY = texture(gtexture, texcoord + vec2(0.0, signIn.y * safeStep.y));
+            vec4 sX = textureGrad(gtexture, texcoord + vec2(signIn.x * safeStep.x, 0.0), dUVdx, dUVdy);
+            vec4 sY = textureGrad(gtexture, texcoord + vec2(0.0, signIn.y * safeStep.y), dUVdx, dUVdy);
 
             float lC = luminance(texSample.rgb);
             float lX = sX.a > 0.5 ? luminance(sX.rgb) : lC;
@@ -191,7 +195,7 @@ void main() {
     // PBR Data: prefer LabPBR 1.3 specular map when present, else Procedural Auto-PBR
     vec4 pbrData = generateAutoPBR(albedoSrgb, matId);
 #ifdef LABPBR_SUPPORT
-    vec4 sTex = texture(specular, texcoord);
+    vec4 sTex = textureGrad(specular, texcoord, dUVdx, dUVdy);
     float labEmit = (sTex.a < 0.996 && sTex.a > 0.002) ? sTex.a : 0.0;
     if (sTex.r + sTex.g + sTex.b + labEmit > 0.004) {
         pbrData = vec4(sTex.r, sTex.g, sTex.b, max(labEmit, pbrData.a * 0.5));

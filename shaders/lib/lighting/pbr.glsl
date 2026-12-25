@@ -18,7 +18,7 @@ struct MaterialPBR {
     float emission;    // Emissive radiance factor [0, 1+]
 };
 
-// LabPBR 1.3 hardcoded metal F0 table (indices 230..237)
+// LabPBR 1.3 hardcoded metal F0 table (indices 230..237) and albedo-tinted metals (238..255)
 vec3 getMetalF0(float f0Enc, vec3 albedo) {
     int code = int(floor(f0Enc * 255.0 + 0.5));
     if (code == 230) return vec3(0.56, 0.57, 0.58); // Iron
@@ -29,7 +29,7 @@ vec3 getMetalF0(float f0Enc, vec3 albedo) {
     if (code == 235) return vec3(0.63, 0.62, 0.64); // Lead
     if (code == 236) return vec3(0.77, 0.78, 0.78); // Platinum
     if (code == 237) return vec3(0.97, 0.96, 0.91); // Silver
-    return mix(vec3(0.04), albedo, saturate((f0Enc - 0.88) / 0.12));
+    return max(albedo, vec3(0.04));
 }
 
 // Compute effective RGB F0 from decoded PBR material
@@ -189,7 +189,9 @@ void applyRainPuddles(
 #else
     float effWet = wetness;
 #endif
-    if (effWet <= 0.005 || matId == MAT_WATER || matId == MAT_LEAVES || matId == MAT_FOLIAGE || matId == MAT_SNOW || matId == MAT_FIRE || matId == MAT_SOUL_FIRE) {
+    if (effWet <= 0.005 || matId == MAT_WATER || matId == MAT_LEAVES || matId == MAT_FOLIAGE
+        || matId == MAT_SNOW || matId == MAT_FIRE || matId == MAT_SOUL_FIRE || matId == MAT_LIGHTNING
+        || matId == MAT_ENTITY || (matId == MAT_EMISSIVE_WARM && mat.emission > 0.45)) {
         return;
     }
 
@@ -277,13 +279,17 @@ vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness) {
 }
 
 // Geometric Specular Anti-Aliasing (Kaplanyan / Toksvig normal-variance roughness)
-// Completely eliminates sub-pixel specular fireflies & shimmering when viewing ground from high in the sky!
+// Precomputing variance in uniform control flow avoids Vulkan/OpenGL derivative UB on silhouettes.
+float applySpecularAAFromVariance(float roughness, float normalVariance, float viewDist) {
+    float variance = clamp(normalVariance, 0.0, 0.35);
+    float distFloor = smoothstep(28.0, 130.0, viewDist) * 0.14;
+    return clamp(sqrt(roughness * roughness + variance * 0.45 + distFloor * distFloor), 0.025, 1.0);
+}
+
 float applySpecularAA(float roughness, vec3 worldNormal, float viewDist) {
     vec3 dndu = dFdx(worldNormal);
     vec3 dndv = dFdy(worldNormal);
-    float variance = clamp(dot(dndu, dndu) + dot(dndv, dndv), 0.0, 0.35);
-    float distFloor = smoothstep(28.0, 130.0, viewDist) * 0.14;
-    return clamp(sqrt(roughness * roughness + variance * 0.45 + distFloor * distFloor), 0.025, 1.0);
+    return applySpecularAAFromVariance(roughness, dot(dndu, dndu) + dot(dndv, dndv), viewDist);
 }
 
 // Direct Sun/Moon PBR Lighting + Translucent Foliage/Snow SSS
@@ -323,7 +329,7 @@ vec3 evaluateDirectPBR(
 #ifdef SUBSURFACE_SCATTERING
     if (mat.sss > 0.01) {
         // Wrapped diffuse + forward backlit glow through leaves, grass & snow
-        float backScatter = pow(saturate(dot(V, -L)), 3.2) * 0.85 + 0.25;
+        float backScatter = safePow(saturate(dot(V, -L)), 3.2) * 0.85 + 0.25;
         float wrapLight   = saturate((-dot(N, L) + 0.65) / 1.65);
         vec3 sssTint      = mix(mat.albedo, sqrt(max(mat.albedo, vec3(0.001))) * vec3(1.05, 1.12, 0.85), 0.45);
         // Soften shadow inside canopies so backlit foliage glows warmly
