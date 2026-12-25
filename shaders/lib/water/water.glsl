@@ -18,8 +18,8 @@ float evaluateWaterHeight(vec2 pos, float time, float rainStrength, float detail
     float p2 = dot(pos, vec2(-0.54,  0.81)) * 0.95 - t * 1.55;
     float p3 = dot(pos, vec2( 0.88, -0.36)) * 1.45 + t * 1.90;
 
-    h += pow(sin(p1) * 0.5 + 0.5, 1.45) * 0.34;
-    h += pow(sin(p2) * 0.5 + 0.5, 1.40) * 0.24;
+    h += safePow(saturate(sin(p1) * 0.5 + 0.5), 1.45) * 0.34;
+    h += safePow(saturate(sin(p2) * 0.5 + 0.5), 1.40) * 0.24;
     h += sin(p3 + sin(p1) * 0.4) * 0.12;
 
     if (detailFade > 0.01) {
@@ -72,7 +72,8 @@ vec3 computeWaterNormal(vec3 worldPos, vec3 geoNormal, float time, float rainStr
     vec2 grad = vec2(hx - h0, hz - h0) / eps * strength;
 
     if (abs(geoNormal.y) > 0.5) {
-        return safeNormalize(vec3(-grad.x, 1.0, -grad.y));
+        float ySign = geoNormal.y >= 0.0 ? 1.0 : -1.0;
+        return safeNormalize(vec3(-grad.x, ySign, -grad.y));
     } else {
         vec3 tangent = safeNormalize(cross(vec3(0.0, 1.0, 0.0), geoNormal));
         vec3 bitangent = vec3(0.0, 1.0, 0.0);

@@ -45,7 +45,7 @@ void main() {
     float hemiUp = worldN.y * 0.5 + 0.5;
     vec3 hemi = mix(atm.ambientGround, atm.ambientSky, hemiUp);
     vec3 albedo = srgbToLinear(texRgb);
-    float blockLight = pow(lmcoord.x, 2.0);
+    float blockLight = safePow(lmcoord.x, 2.0);
 
 #ifdef DIMENSION_NETHER
     float soulBiomeMask = smoothstep(0.04, 0.14, min(fogColor.g, fogColor.b) - fogColor.r);
@@ -68,7 +68,7 @@ void main() {
 #endif
 #else
     vec3 torchCol = mix(vec3(1.0, 0.72, 0.42), vec3(1.0, 0.54, 0.20), clamp(BLOCKLIGHT_WARMTH * 0.65, 0.0, 1.0)) * 2.2;
-    float skyVis = pow(lmcoord.y, 1.35);
+    float skyVis = safePow(lmcoord.y, 1.35);
     float ndl = saturate(dot(worldN, atm.lightDir));
     vec3 lighting = (hemi + atm.directColor * ndl * 0.78) * (skyVis * INV_PI)
                   + torchCol * blockLight

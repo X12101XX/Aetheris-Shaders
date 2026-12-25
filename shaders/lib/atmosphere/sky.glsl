@@ -79,8 +79,8 @@ AtmosphereParams computeAtmosphereParams(vec3 sunWorldDir, vec3 moonWorldDir, fl
     a.sunsetFactor = exp(-sq((sunY - 0.03) * 5.2)) * (1.0 - a.rainFactor * 0.68);
     a.sunVisibility = smoothstep(-0.06, 0.05, sunY);
 
-    // Active shadow-casting celestial direction (matches Iris shadow pass switch)
-    bool useSun = sunY > -0.04;
+    // Active shadow-casting celestial direction (matches Iris CelestialUniforms.isDay() switch at sunY == 0.0)
+    bool useSun = sunY >= 0.0;
     a.lightDir = useSun ? a.sunDir : a.moonDir;
 
     // Rich, vibrant atmospheric sky palette (linear HDR)
@@ -106,14 +106,14 @@ AtmosphereParams computeAtmosphereParams(vec3 sunWorldDir, vec3 moonWorldDir, fl
     a.skyHorizon = mix(horizon, rainHorizon, a.rainFactor * 0.84);
     a.skySunsetTint = mix(vec3(1.48, 0.58, 0.19), vec3(1.28, 0.38, 0.25), smoothstep(0.06, -0.06, sunY)) * a.sunsetFactor;
 
-    // Direct Sun / Moon Radiance (calibrated for linear AgX)
+    // Direct Sun / Moon Radiance (both fade cleanly to 0 at horizon so the sun<->moon shadow switch is seamless)
     vec3 noonSunColor   = vec3(1.00, 0.95, 0.86) * 4.35;
     vec3 sunsetSunColor = vec3(1.00, 0.48, 0.19) * 3.35;
     vec3 sunRadiance    = mix(sunsetSunColor, noonSunColor, smoothstep(0.02, 0.32, sunY));
-    sunRadiance        *= smoothstep(-0.04, 0.06, sunY); // Smooth horizon fade
+    sunRadiance        *= smoothstep(0.0, 0.08, sunY);
     sunRadiance        *= mix(1.0, 0.24, a.rainFactor) * mix(1.0, 0.58, thunderStrength);
 
-    vec3 moonRadiance = vec3(0.48, 0.68, 1.00) * 0.86 * smoothstep(-0.04, 0.12, a.moonDir.y);
+    vec3 moonRadiance = vec3(0.48, 0.68, 1.00) * 0.86 * smoothstep(0.0, 0.12, a.moonDir.y);
     moonRadiance     *= mix(1.0, 0.28, a.rainFactor);
 
     a.directColor = useSun ? sunRadiance : moonRadiance;
@@ -309,7 +309,7 @@ vec3 computeSkyColor(vec3 worldDir, AtmosphereParams a, float time, int moonPhas
 
     // 1. Deep Velvet Abyssal Cosmic Space Base
     float h = abs(skyDir.y);
-    vec3 endSky = mix(a.skyHorizon, a.skyZenith, pow(saturate(h), 0.42));
+    vec3 endSky = mix(a.skyHorizon, a.skyZenith, safePow(saturate(h), 0.42));
 
     // 2. Refined Anisotropic Galactic Dust Filaments + Dark Molecular Rifts (JWST / Hubble aesthetic, zero tie-dye blobs!)
     vec3 galAxis = safeNormalize(vec3(0.36, 0.72, 0.59));
@@ -327,8 +327,8 @@ vec3 computeSkyColor(vec3 worldDir, AtmosphereParams a, float time, int moonPhas
         float nebMid = fbm3D(streamP * 1.35 + vec3(warp1 * 1.15, -warp1 * 0.55, time * 0.004), 4);
         float nebFin = fbm3D(streamP * 2.90 - vec3(warp1 * 0.65, time * 0.005, 0.0), 3);
         // Fine gossamer filaments + crisp dark molecular dust lanes
-        float wisp     = pow(saturate(1.0 - abs(nebMid * 2.0 - 1.0)), 3.2);
-        float fineDust = pow(smoothstep(0.45, 0.86, nebFin), 2.1);
+        float wisp     = safePow(saturate(1.0 - abs(nebMid * 2.0 - 1.0)), 3.2);
+        float fineDust = safePow(smoothstep(0.45, 0.86, nebFin), 2.1);
         float veil     = smoothstep(0.36, 0.82, nebMid) * 0.55;
         float darkRift = smoothstep(0.44, 0.68, fbm3D(streamP * 1.85 + vec3(3.1, -1.7, 2.4), 3));
 
@@ -476,25 +476,25 @@ vec3 computeSkyColor(vec3 worldDir, AtmosphereParams a, float time, int moonPhas
     return max(endSky, vec3(0.0));
 #else
     // --- Overworld Physically-Inspired Atmospheric Scattering ---
-    float up = max(dir.y, 0.0);
+    float up = saturate(dir.y);
     // Rayleigh vertical gradient (optical depth curves smoothly toward horizon)
-    float horizonCurve = pow(1.0 - up, 3.8);
+    float horizonCurve = safePow(1.0 - up, 3.8);
     vec3 sky = mix(a.skyZenith, a.skyHorizon, horizonCurve);
 
     float sunDot  = dot(dir, a.sunDir);
     float moonDot = dot(dir, a.moonDir);
 
     // Mie forward-scattering solar aureole (tight, warm & saturated so the blue sky is never milky-washed)
-    float mieWide  = pow(saturate(sunDot), 8.0) * 0.20;
-    float mieTight = pow(saturate(sunDot), 56.0) * 0.70;
-    float mieSharp = pow(saturate(sunDot), 420.0) * 1.85;
+    float mieWide  = safePow(saturate(sunDot), 8.0) * 0.20;
+    float mieTight = safePow(saturate(sunDot), 56.0) * 0.70;
+    float mieSharp = safePow(saturate(sunDot), 420.0) * 1.85;
     vec3 mieCol = mix(vec3(1.0, 0.86, 0.62), vec3(1.0, 0.50, 0.18), a.sunsetFactor);
     float sunGlowMask = smoothstep(-0.14, 0.10, a.sunDir.y) * (1.0 - a.rainFactor * 0.82);
 
     sky += mieCol * (mieWide + mieTight + mieSharp) * sunGlowMask * 0.68;
 
     // Warm golden-rose horizon belt centered around sun azimuth during sunrise/sunset
-    float sunsetAzimuth = pow(saturate(sunDot * 0.5 + 0.5), 2.5);
+    float sunsetAzimuth = safePow(saturate(sunDot * 0.5 + 0.5), 2.5);
     float sunsetBand = exp(-abs(dir.y) * 5.8) * sunsetAzimuth;
     sky += a.skySunsetTint * sunsetBand * 0.72;
 
@@ -504,7 +504,7 @@ vec3 computeSkyColor(vec3 worldDir, AtmosphereParams a, float time, int moonPhas
     sky = mix(sky, mix(a.skyHorizon, a.ambientGround, 0.30) * 0.82, belowMix * 0.85);
 
     // Moon atmospheric halo at night
-    float moonHalo = (pow(saturate(moonDot), 18.0) * 0.16 + pow(saturate(moonDot), 140.0) * 0.55)
+    float moonHalo = (safePow(saturate(moonDot), 18.0) * 0.16 + safePow(saturate(moonDot), 140.0) * 0.55)
                    * smoothstep(-0.08, 0.12, a.moonDir.y) * (1.0 - a.rainFactor * 0.85);
     sky += vec3(0.45, 0.65, 1.0) * moonHalo;
 

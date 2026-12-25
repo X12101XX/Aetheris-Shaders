@@ -180,21 +180,28 @@ void main() {
         return;
     }
 
-    // 3x3 Neighborhood Statistics in Compressed YCoCg Space (Variance Clipping)
+    // 3x3 Neighborhood Statistics in Compressed YCoCg Space (Variance Clipping, excluding diagonal hand taps)
     vec3 m1 = vec3(0.0);
     vec3 m2 = vec3(0.0);
+    float validTaps = 0.0;
     for (int x = -1; x <= 1; x++) {
         for (int y = -1; y <= 1; y++) {
-            vec2 off = vec2(float(x), float(y)) * texel;
-            vec3 s = max(texture(colortex0, clamp(sampleUV + off, vec2(0.0), vec2(1.0))).rgb, vec3(0.0));
+            vec2 offUV = clamp(sampleUV + vec2(float(x), float(y)) * texel, vec2(0.0), vec2(1.0));
+            if (x != 0 && y != 0) {
+                float diagD = texture(depthtex0, offUV).r;
+                if (isHandPixel(offUV, diagD)) continue;
+            }
+            vec3 s = max(texture(colortex0, offUV).rgb, vec3(0.0));
             if (any(isnan(s)) || any(isinf(s))) s = current;
             vec3 yc = rgbToYCoCg(compressHDR(s));
             m1 += yc;
             m2 += yc * yc;
+            validTaps += 1.0;
         }
     }
-    vec3 mean   = m1 / 9.0;
-    vec3 stddev = sqrt(max(m2 / 9.0 - mean * mean, vec3(0.0)));
+    float invTaps = 1.0 / max(validTaps, 1.0);
+    vec3 mean   = m1 * invTaps;
+    vec3 stddev = sqrt(max(m2 * invTaps - mean * mean, vec3(0.0)));
 
     float velocity = length((texcoord - prevUV) * res);
     // Distant terrain viewed from high altitude benefits from slightly calmer variance clamping to kill subpixel shimmer

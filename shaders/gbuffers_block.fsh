@@ -36,14 +36,14 @@ int mapBlockEntityMatId(int id) {
 }
 
 void main() {
+    int bEntityId = int(floor(vBEntityId + 0.5));
     vec4 tex = texture(gtexture, texcoord) * glcolor;
-    if (tex.a < max(alphaTestRef, 0.05)) {
+    if (bEntityId != 10016 && tex.a < max(alphaTestRef, 0.05)) {
         discard;
     }
 
     vec3 geoN = safeNormalize(viewNormal);
     vec3 albedoLinear = srgbToLinear(tex.rgb);
-    int bEntityId = int(floor(vBEntityId + 0.5));
     int matId = mapBlockEntityMatId(bEntityId);
     vec4 pbr = generateAutoPBR(tex.rgb, matId);
 
@@ -58,12 +58,12 @@ void main() {
         float warp = fbm2D(uv1 * 2.2 + vec2(t * 0.6, -t * 0.5), 3);
         float neb1 = fbm2D(uv1 * 3.1 + vec2(warp * 0.8 + t, -warp * 0.5 - t * 0.6), 4);
         float neb2 = fbm2D(uv2 * 5.2 - vec2(t * 0.9 - warp * 0.4, t * 0.7), 3);
-        float vein = pow(saturate(1.0 - abs(neb2 * 2.0 - 1.0)), 2.6);
+        float vein = safePow(saturate(1.0 - abs(neb2 * 2.0 - 1.0)), 2.6);
 
         // Calibrated for deferred1 emissive gain (~4.2x at emission=0.46) so void stays deep midnight space
         // while ONLY nebula filaments and crisp pinpoint stars softly glow & twinkle!
         vec3 galaxy = vec3(0.004, 0.007, 0.024);
-        galaxy += vec3(0.055, 0.016, 0.145) * pow(smoothstep(0.36, 0.82, neb1), 1.8);
+        galaxy += vec3(0.055, 0.016, 0.145) * safePow(smoothstep(0.36, 0.82, neb1), 1.8);
         galaxy += vec3(0.014, 0.115, 0.175) * vein * smoothstep(0.32, 0.78, neb1) * 0.85;
 
         // Dual-depth razor-sharp parallax twinkling starfield inside portal

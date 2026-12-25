@@ -17,6 +17,10 @@ in vec2 texcoord;
 
 layout(location = 0) out vec4 outBloomH;
 
+vec3 sanitizeBloomTap(vec3 c) {
+    return (any(isnan(c)) || any(isinf(c))) ? vec3(0.0) : max(c, vec3(0.0));
+}
+
 // Dual-tier cinema HDR bloom extraction with 1-pixel edge-peek firefly stabilization:
 // Prevents isolated 1-pixel sun peeks through waving tree leaves / block edges from
 // strobing the bloom halo, while preserving blazing Fire, Lightning & Sun glow!
@@ -32,10 +36,10 @@ vec4 extractBloom(vec2 uv, vec2 texel) {
 
     // Suppress isolated 1-pixel extreme spikes (e.g. sun peeking through 1px leaf gap)
     if (energy > 5.0) {
-        vec3 n1 = max(texture(colortex0, clamp(cUV + vec2( texel.x, 0.0), vec2(0.001), vec2(0.999))).rgb, vec3(0.0));
-        vec3 n2 = max(texture(colortex0, clamp(cUV - vec2( texel.x, 0.0), vec2(0.001), vec2(0.999))).rgb, vec3(0.0));
-        vec3 n3 = max(texture(colortex0, clamp(cUV + vec2(0.0,  texel.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0));
-        vec3 n4 = max(texture(colortex0, clamp(cUV - vec2(0.0,  texel.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0));
+        vec3 n1 = sanitizeBloomTap(texture(colortex0, clamp(cUV + vec2( texel.x, 0.0), vec2(0.001), vec2(0.999))).rgb);
+        vec3 n2 = sanitizeBloomTap(texture(colortex0, clamp(cUV - vec2( texel.x, 0.0), vec2(0.001), vec2(0.999))).rgb);
+        vec3 n3 = sanitizeBloomTap(texture(colortex0, clamp(cUV + vec2(0.0,  texel.y), vec2(0.001), vec2(0.999))).rgb);
+        vec3 n4 = sanitizeBloomTap(texture(colortex0, clamp(cUV - vec2(0.0,  texel.y), vec2(0.001), vec2(0.999))).rgb);
         vec3 nMax = max(max(n1, n2), max(n3, n4));
         vec3 nAvg = 0.25 * (n1 + n2 + n3 + n4);
         // If center is an isolated bright pixel surrounded by dark foliage, softly bound it

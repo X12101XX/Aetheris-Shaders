@@ -47,7 +47,7 @@ layout(location = 0) out vec4 outColor;
 // ------------------------------------------------------------------------------
 // World-Space Convective Thermal Heat-Shimmer Refraction (Fire, Soul Fire & Lava)
 // ------------------------------------------------------------------------------
-vec3 sampleHeatDistortedScene(vec2 uv, float centerDepth, float dist, float endY, bool isSky, bool isHand) {
+vec3 sampleHeatDistortedScene(vec2 uv, float centerDepth, bool isSky, bool isHand) {
 #ifndef HEAT_DISTORTION
     return texture(colortex0, uv).rgb;
 #else
@@ -139,9 +139,9 @@ void applyVolumetricFog(
     float marchDist = min(maxDist, min(far * 0.98, 220.0));
     if (marchDist <= 0.05) return;
 
-    // Adaptive sample count: 14 steps starting cleanly at t=0 with TRUE step delta dt (no min floor!)
-    // Eliminates the circular cutoff artifact on close walls at 1.5m.
+    // 14 exact quadratic strata spanning [0, marchDist]: sum(dt) == marchDist regardless of dither!
     const int FOG_STEPS = 14;
+    const float INV_FOG_STEPS = 1.0 / float(FOG_STEPS);
     float transmittance = 1.0;
     vec3 inScatter = vec3(0.0);
 
@@ -151,15 +151,15 @@ void applyVolumetricFog(
     vec3 caveFogCol = vec3(0.022, 0.028, 0.042);
     vec3 baseFogTint = mix(caveFogCol, horizonFogCol, outdoorFactor);
 
-    float prevT = 0.0;
     for (int i = 0; i < FOG_STEPS; i++) {
         if (transmittance < 0.03) break;
-        float f = (float(i) + dither) / float(FOG_STEPS);
-        // Quadratic spacing from 0 -> marchDist gives exact physical path length at all distances
-        float t = marchDist * (f * f);
-        float dt = max(t - prevT, 0.0);
-        prevT = t;
+        float f0 = float(i) * INV_FOG_STEPS;
+        float f1 = float(i + 1) * INV_FOG_STEPS;
+        float t0 = marchDist * (f0 * f0);
+        float t1 = marchDist * (f1 * f1);
+        float dt = t1 - t0;
         if (dt <= 1e-4) continue;
+        float t = mix(t0, t1, dither);
 
         vec3 sampleFeet = rayDirWorld * t;
         vec3 wPos = cameraPosition + sampleFeet;
@@ -191,12 +191,13 @@ void applyVolumetricFog(
             if (sc.x > 0.002 && sc.x < 0.998 && sc.y > 0.002 && sc.y < 0.998 && sc.z > 0.0001 && sc.z < 0.9999) {
                 float sd = texture(shadowtex0, sc.xy).r;
                 if (sc.z > sd + 0.00035) {
+                    sunVis = vec3(0.14 * outdoorFactor);
+#ifdef COLORED_SHADOWS
                     vec4 scol = texture(shadowcolor0, sc.xy);
                     if (scol.a >= 0.12 && scol.a < 0.96) {
                         sunVis = srgbToLinear(scol.rgb) * (1.25 * outdoorFactor);
-                    } else {
-                        sunVis = vec3(0.14 * outdoorFactor);
                     }
+#endif
                 }
             }
         }
@@ -266,9 +267,12 @@ vec3 computeVolumetricLight(
     float heightBase = cameraPosition.y;
 
     for (int i = 0; i < vlSamples; i++) {
-        float f0 = (float(i) + dither) * invSamples;
-        float dist = f0 * f0 * marchLimit;
-        float localWeight = (2.0 * f0) * invSamples;
+        // Exact quadratic stratum interval width: sum(localWeight) == 1.0 for every dither & VL_SAMPLES!
+        float f0 = float(i) * invSamples;
+        float f1 = float(i + 1) * invSamples;
+        float localWeight = (f1 * f1) - (f0 * f0);
+        float fSample = mix(f0, f1, dither);
+        float dist = fSample * fSample * marchLimit;
 
         vec3 sampleFeet = rayDirWorld * dist;
         float distortFactor = 1.0;
@@ -279,12 +283,15 @@ vec3 computeVolumetricLight(
             float sd = texture(shadowtex0, sc.xy).r;
             if (sc.z > sd + 0.00025) {
                 vec4 scol = texture(shadowcolor0, sc.xy);
-                if (scol.a >= 0.12 && scol.a < 0.96) {
-                    stepVis = srgbToLinear(scol.rgb) * 1.35;
-                } else if (scol.a < 0.12 && isEyeInWater == 1) {
+                if (scol.a < 0.12 && isEyeInWater == 1) {
                     stepVis = vec3(0.45, 0.88, 1.0);
                 } else {
                     stepVis = vec3(0.0);
+#ifdef COLORED_SHADOWS
+                    if (scol.a >= 0.12 && scol.a < 0.96) {
+                        stepVis = srgbToLinear(scol.rgb) * 1.35;
+                    }
+#endif
                 }
             }
         }
@@ -330,7 +337,7 @@ void main() {
     float endY    = cameraPosition.y + feetPos.y;
 
     // Fetch HDR scene with convective thermal heat shimmer near fire/lava
-    vec3 color = sampleHeatDistortedScene(texcoord, depth, dist, endY, isSky, isHand);
+    vec3 color = sampleHeatDistortedScene(texcoord, depth, isSky, isHand);
 
     vec3 sunDir  = viewDirToWorld(safeNormalize(sunPosition), gbufferModelViewInverse);
     vec3 moonDir = viewDirToWorld(safeNormalize(moonPosition), gbufferModelViewInverse);
@@ -388,8 +395,9 @@ void main() {
 
     // --------------------------------------------------------------------------
     // 2. Additive Volumetric Light Shafts (Crepuscular Godrays & Underwater Beams)
+    // Skip when submerged in opaque Lava (2) or Powder Snow (3)!
     // --------------------------------------------------------------------------
-    if (!isHand) {
+    if (!isHand && isEyeInWater < 2) {
         vec3 godrays = computeVolumetricLight(worldDir, dist, isSky, atm, dither);
         color += godrays;
     }

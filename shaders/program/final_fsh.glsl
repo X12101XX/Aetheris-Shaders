@@ -30,19 +30,23 @@ in vec2 texcoord;
 
 layout(location = 0) out vec4 fragColor;
 
+vec3 sanitizeFinalHDR(vec3 c) {
+    return (any(isnan(c)) || any(isinf(c))) ? vec3(0.0) : max(c, vec3(0.0));
+}
+
 // ------------------------------------------------------------------------------
 // AMD FidelityFX Contrast Adaptive Sharpening (CAS) in perceptual HDR space
 // ------------------------------------------------------------------------------
 vec3 applyCAS(sampler2D tex, vec2 uv, vec2 texel, float sharpness) {
-    vec3 c = max(texture(tex, uv).rgb, vec3(0.0));
+    vec3 c = sanitizeFinalHDR(texture(tex, uv).rgb);
     if (sharpness <= 0.001) return c;
 
     vec2 uvMin = texel * 0.5;
     vec2 uvMax = vec2(1.0) - uvMin;
-    vec3 n = max(texture(tex, clamp(uv + vec2(0.0,  texel.y), uvMin, uvMax)).rgb, vec3(0.0));
-    vec3 s = max(texture(tex, clamp(uv + vec2(0.0, -texel.y), uvMin, uvMax)).rgb, vec3(0.0));
-    vec3 e = max(texture(tex, clamp(uv + vec2( texel.x, 0.0), uvMin, uvMax)).rgb, vec3(0.0));
-    vec3 w = max(texture(tex, clamp(uv + vec2(-texel.x, 0.0), uvMin, uvMax)).rgb, vec3(0.0));
+    vec3 n = sanitizeFinalHDR(texture(tex, clamp(uv + vec2(0.0,  texel.y), uvMin, uvMax)).rgb);
+    vec3 s = sanitizeFinalHDR(texture(tex, clamp(uv + vec2(0.0, -texel.y), uvMin, uvMax)).rgb);
+    vec3 e = sanitizeFinalHDR(texture(tex, clamp(uv + vec2( texel.x, 0.0), uvMin, uvMax)).rgb);
+    vec3 w = sanitizeFinalHDR(texture(tex, clamp(uv + vec2(-texel.x, 0.0), uvMin, uvMax)).rgb);
 
     vec3 cc = c / (1.0 + c);
     vec3 nc = n / (1.0 + n);
@@ -126,7 +130,7 @@ vec3 computeLensFlare(vec2 uv, vec2 res, AtmosphereParams atm) {
     if (weightSum <= 0.001) return vec3(0.0);
     float rawVis = visSum / weightSum;
     // Soft S-curve rolloff so partial grazing behind foliage glides like silk
-    float vis = pow(smoothstep(0.06, 0.94, rawVis), 1.35);
+    float vis = safePow(smoothstep(0.06, 0.94, rawVis), 1.35);
     if (vis <= 0.005) return vec3(0.0);
 
     float aspect = res.x / res.y;
@@ -186,10 +190,16 @@ void main() {
             vec2 caShift = safeNormalize(vec3(caVec, 0.0)).xy * caAmt * texel;
             vec2 uvMin = texel * 0.5;
             vec2 uvMax = vec2(1.0) - uvMin;
-            float rShift = max(texture(colortex0, clamp(texcoord + caShift, uvMin, uvMax)).r, 0.0);
-            float bShift = max(texture(colortex0, clamp(texcoord - caShift, uvMin, uvMax)).b, 0.0);
-            hdrColor.r = mix(hdrColor.r, min(rShift, hdrColor.r * 1.35 + 0.08), 0.72);
-            hdrColor.b = mix(hdrColor.b, min(bShift, hdrColor.b * 1.35 + 0.08), 0.72);
+            vec2 rUV = clamp(texcoord + caShift, uvMin, uvMax);
+            vec2 bUV = clamp(texcoord - caShift, uvMin, uvMax);
+            if (!isHandDepth(texture(depthtex0, rUV).r)) {
+                float rShift = sanitizeFinalHDR(texture(colortex0, rUV).rgb).r;
+                hdrColor.r = mix(hdrColor.r, min(rShift, hdrColor.r * 1.35 + 0.08), 0.72);
+            }
+            if (!isHandDepth(texture(depthtex0, bUV).r)) {
+                float bShift = sanitizeFinalHDR(texture(colortex0, bUV).rgb).b;
+                hdrColor.b = mix(hdrColor.b, min(bShift, hdrColor.b * 1.35 + 0.08), 0.72);
+            }
         }
     }
 #endif

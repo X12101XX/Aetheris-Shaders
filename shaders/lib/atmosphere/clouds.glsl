@@ -149,18 +149,40 @@ vec4 renderVolumetricClouds(
     float cloudThickness = mix(115.0, 165.0, a.rainFactor);
     float cloudTop = cloudBase + cloudThickness;
 
-    // Curved earth shell approximation for realistic horizon fade
-    float invY = 1.0 / (abs(dir.y) + 0.048);
-    float tStart = max((cloudBase - camPos.y) * invY * sign(dir.y), 0.0);
-    float tEnd   = max((cloudTop  - camPos.y) * invY * sign(dir.y), 0.0);
+    // Exact cancellation-free spherical-shell ray intersection (R = 31250 -> gentle Earth curvature
+    // k = 1/(2R) = 1.6e-5) so clouds curve naturally down toward the horizon without slicing tops
+    // or popping out when flying near cloudTop!
+    const float EARTH_R = 31250.0;
+    float rEye = EARTH_R + camPos.y;
+    float b = rEye * dir.y;
+    float cBase = (camPos.y - cloudBase) * (2.0 * EARTH_R + camPos.y + cloudBase);
+    float cTop  = (camPos.y - cloudTop)  * (2.0 * EARTH_R + camPos.y + cloudTop);
+    float discBase = b * b - cBase;
+    float discTop  = b * b - cTop;
 
-    if (camPos.y >= cloudBase && camPos.y <= cloudTop) {
+    float tStart = 0.0;
+    float tEnd   = 0.0;
+    if (camPos.y < cloudBase) {
+        if (discBase < 0.0 || discTop < 0.0) return vec4(planar.rgb * planar.a, planar.a);
+        tStart = max(-b + sqrt(discBase), 0.0);
+        tEnd   = max(-b + sqrt(discTop),  0.0);
+    } else if (camPos.y <= cloudTop) {
         tStart = 4.0;
-        tEnd = (dir.y >= 0.0 ? (cloudTop - camPos.y) : (camPos.y - cloudBase)) * invY;
-    } else if (camPos.y > cloudTop) {
-        if (dir.y >= -0.008) return vec4(planar.rgb * planar.a, planar.a);
-        tStart = (camPos.y - cloudTop) * invY;
-        tEnd   = (camPos.y - cloudBase) * invY;
+        if (dir.y < 0.0 && discBase >= 0.0) {
+            float tHitBase = -b - sqrt(discBase);
+            tEnd = tHitBase > tStart ? tHitBase : max(-b + sqrt(max(discTop, 0.0)), tStart);
+        } else {
+            tEnd = max(-b + sqrt(max(discTop, 0.0)), tStart);
+        }
+    } else {
+        if (dir.y >= 0.0 || discTop < 0.0) return vec4(planar.rgb * planar.a, planar.a);
+        float sqrtTop = sqrt(discTop);
+        tStart = max(-b - sqrtTop, 0.0);
+        if (discBase >= 0.0) {
+            tEnd = max(-b - sqrt(discBase), tStart);
+        } else {
+            tEnd = max(-b + sqrtTop, tStart);
+        }
     }
 
     tEnd = min(tEnd, min(maxDist, 3600.0));
@@ -186,7 +208,7 @@ vec4 renderVolumetricClouds(
     // Dual-lobe Henyey-Greenstein phase (bright Mie silver lining + soft back-scatter)
     float cosTheta = dot(dir, a.lightDir);
     float phase = mix(phaseHG(cosTheta, 0.74), phaseHG(cosTheta, -0.25), 0.28);
-    float silverLining = pow(saturate(cosTheta), 10.0) * 0.48 * (1.0 - a.rainFactor * 0.65);
+    float silverLining = safePow(saturate(cosTheta), 10.0) * 0.48 * (1.0 - a.rainFactor * 0.65);
 
     vec3 sunCol = a.directColor * mix(0.96, 0.46, a.rainFactor);
     vec3 ambTop = mix(a.skyZenith, a.skyHorizon, 0.48) * 1.18;
@@ -199,10 +221,10 @@ vec4 renderVolumetricClouds(
     for (int i = 0; i < STEPS; i++) {
         if (transmittance < 0.015) break;
         vec3 pos = camPos + dir * t;
-        // Apply gentle earth curvature dropoff
+        // Exact altitude above the curved cloud shell (matches spherical intersection!)
         float horizDist = length(pos.xz - camPos.xz);
-        float curvedY = pos.y - (horizDist * horizDist) * 0.000016;
-        float hFrac = saturate((curvedY - cloudBase) / cloudThickness);
+        float curvedAlt = pos.y + (horizDist * horizDist) / (2.0 * EARTH_R);
+        float hFrac = saturate((curvedAlt - cloudBase) / cloudThickness);
 
         float density = sampleCloudDensity(pos, hFrac, time, coverage, OCTAVES);
         if (density > 0.002) {
@@ -215,7 +237,9 @@ vec4 renderVolumetricClouds(
 
             for (int j = 0; j < LIGHT_STEPS; j++) {
                 vec3 lPos = pos + lDir * (lStep * (float(j) + 0.5));
-                float lh = saturate((lPos.y - cloudBase) / cloudThickness);
+                float lHoriz = length(lPos.xz - camPos.xz);
+                float lAlt = lPos.y + (lHoriz * lHoriz) / (2.0 * EARTH_R);
+                float lh = saturate((lAlt - cloudBase) / cloudThickness);
                 lightTau += sampleCloudDensity(lPos, lh, time, coverage, j == 0 ? 2 : 1) * lStep * 0.040;
             }
 
@@ -309,7 +333,7 @@ vec4 renderFastCloudReflection(vec3 worldDir, vec3 camPos, AtmosphereParams a, f
 
                 float cosTheta = dot(dir, a.lightDir);
                 float phase = mix(phaseHG(cosTheta, 0.68), phaseHG(cosTheta, -0.22), 0.28);
-                float silver = pow(saturate(cosTheta), 8.0) * 0.38 * (1.0 - a.rainFactor * 0.65);
+                float silver = safePow(saturate(cosTheta), 8.0) * 0.38 * (1.0 - a.rainFactor * 0.65);
 
                 vec3 sunCol = a.directColor * mix(0.90, 0.45, a.rainFactor);
                 vec3 ambCol = mix(a.ambientSky * 0.80, a.skyHorizon * 0.92, 0.45);

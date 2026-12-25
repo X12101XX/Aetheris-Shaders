@@ -20,6 +20,9 @@ in vec3 feetPosOut;
 layout(location = 0) out vec4 outColor;
 
 void main() {
+    // Reconstruct quad normal in uniform control flow (before discard) for Vulkan/OpenGL compliance
+    vec3 dpdx = dFdx(feetPosOut);
+    vec3 dpdy = dFdy(feetPosOut);
     if (glcolor.a < 0.005) discard;
 
 #ifdef LIGHTNING_EFFECTS
@@ -31,9 +34,6 @@ void main() {
     float arc2 = valueNoise3D(wp * vec3(4.2, 2.2, 4.2) + vec3(t * 9.0, -t * 36.0, -t * 7.0));
     float crackle = 0.78 + 0.44 * (arc1 * 0.6 + arc2 * 0.4);
 
-    // Reconstruct quad normal cleanly from world-space derivatives (safe for POSITION_COLOR format!)
-    vec3 dpdx = dFdx(feetPosOut);
-    vec3 dpdy = dFdy(feetPosOut);
     vec3 quadN = safeNormalize(cross(dpdx, dpdy));
     vec3 viewDir = safeNormalize(-feetPosOut);
     float facing = abs(dot(quadN, viewDir));

@@ -38,7 +38,7 @@ jobs:
           fi
           echo "zip_name=Aetheris-Shaders-${VER}.zip" >> "$GITHUB_OUTPUT"
 
-      - name: Run static audit, 354 GLSL link checks & package shaderpack
+      - name: Run static audit, cross-profile GLSL link checks & package shaderpack
         run: |
           python3 scripts/validate_and_package.py --package "dist/${{ steps.version.outputs.zip_name }}"
           (cd dist && sha256sum "${{ steps.version.outputs.zip_name }}" > SHA256SUMS.txt)

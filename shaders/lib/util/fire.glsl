@@ -44,7 +44,7 @@ int detectFireFallback(
     float minLum = 1.0;
 
     for (int i = 0; i < 4; i++) {
-        vec4 s = texture(tex, clamp(midTex + cornerOffs[i] * hs, vec2(0.0005), vec2(0.9995)));
+        vec4 s = textureLod(tex, clamp(midTex + cornerOffs[i] * hs, vec2(0.0005), vec2(0.9995)), 0.0);
         if (s.a < 0.12) {
             transparentCount++;
             continue;
@@ -72,7 +72,7 @@ int detectFireFallback(
     );
 
     for (int i = 0; i < 5; i++) {
-        vec4 s = texture(tex, clamp(midTex + innerOffs[i] * hs, vec2(0.0005), vec2(0.9995)));
+        vec4 s = textureLod(tex, clamp(midTex + innerOffs[i] * hs, vec2(0.0005), vec2(0.9995)), 0.0);
         if (s.a < 0.12) {
             transparentCount++;
             continue;
