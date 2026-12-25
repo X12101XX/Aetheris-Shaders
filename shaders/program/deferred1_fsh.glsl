@@ -119,7 +119,12 @@ void main() {
         vec3 worldRay = viewDirToWorld(viewRay, gbufferModelViewInverse);
 
         vec3 skyCol = computeSkyColor(worldRay, atm, frameTimeCounter, moonPhase, true);
-        vec4 clouds = renderVolumetricClouds(worldRay, cameraPosition, atm, frameTimeCounter, dither, 4000.0, lightningBoltPosition);
+#if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
+        vec3 skyHaze = vec3(0.0);
+#else
+        vec3 skyHaze = computeSkyColor(worldRay, atm, frameTimeCounter, moonPhase, false);
+#endif
+        vec4 clouds = renderVolumetricClouds(worldRay, cameraPosition, atm, frameTimeCounter, dither, 4000.0, lightningBoltPosition, skyHaze);
         vec3 finalSky = skyCol * (1.0 - clouds.a) + clouds.rgb;
 
         outHDRColor       = vec4(finalSky, 1.0);

@@ -1,7 +1,9 @@
 // ==============================================================================
 // Aetheris Shaders — Coexisting 3D Volumetric Cumulus Clouds & Planar Cloud Layer
-// Both VOLUMETRIC_CLOUDS (3D raymarched) and PLANAR_CLOUDS (high-altitude flat
-// cirrus/stratus) are independently toggleable and enabled by default!
+// Hardware-accelerated noisetex + seam-free 3D Worley cauliflower sculpting,
+// empty-space skipping, 3-octave Beer-Powder multi-scattering, cloud-to-cloud
+// self-shadowing, terrain depth feathering & synchronized cloud shadows.
+// Both VOLUMETRIC_CLOUDS and PLANAR_CLOUDS are independently toggleable!
 // ==============================================================================
 #ifndef AETHERIS_CLOUDS_GLSL
 #define AETHERIS_CLOUDS_GLSL
@@ -10,43 +12,115 @@
 #include "/lib/util/math.glsl"
 #include "/lib/atmosphere/sky.glsl"
 
-// Sculpted 3D towering cumulus density field (multi-scale billowy domes + flat bases)
-float sampleCloudDensity(vec3 pos, float heightFrac, float time, float coverage, int octaves) {
-    vec3 wind = vec3(time * 2.6, 0.0, time * 1.3);
-    vec3 p = (pos + wind) * 0.0021;
+#ifndef AETHERIS_NOISETEX_UNIFORM
+#define AETHERIS_NOISETEX_UNIFORM
+uniform sampler2D noisetex;
+#endif
 
-    // Macro cumulus weather cells + medium billow clusters (crisp distinct clouds, zero smear)
-    float macroShape = fbm2D(p.xz, 3);
-    float cellShape  = fbm2D(p.xz * 2.45 + vec2(5.2, 1.3), 2);
-    float baseShape  = mix(macroShape, cellShape, 0.28);
+const float CLOUD_EARTH_R = 31250.0;
 
-    // Classic cumulus vertical profile: crisp flat base, rounded cauliflower towers
-    // Tall clouds rise higher in the core of each patch while edges stay thinner
-    float localTop   = mix(0.52, 1.0, smoothstep(0.42, 0.78, macroShape));
-    float bottomFade = smoothstep(0.0, 0.16, heightFrac);
-    float topFade    = smoothstep(localTop, max(localTop - 0.52, 0.18), heightFrac);
+// Exact cancellation-free curved-shell altitude above sea level (matches spherical intersection)
+float getCloudCurvedAlt(vec3 pos, vec3 camPos) {
+    vec2 dXZ = pos.xz - camPos.xz;
+    float h = length(dXZ);
+    float r = CLOUD_EARTH_R + pos.y;
+    return pos.y + (h * h) / (length(vec2(h, r)) + r);
+}
+
+// Fast 2D macro weather + cumulus cluster silhouette with altitude wind shear (4 textureLod taps)
+float sampleCloudBase(vec3 pos, float heightFrac, float time, float coverage, float rainFactor, out float cloudType) {
+    const float noiseRes = float(noiseTextureResolution);
+    vec2 wind  = vec2(time * 2.8, time * 1.35);
+    vec2 shear = vec2(28.0, 13.5) * heightFrac * mix(0.65, 1.15, rainFactor);
+    vec2 worldXZ = pos.xz + wind + shear;
+
+    // Low-frequency weather fronts create realistic clearings & towering cloud banks
+    float weather = smoothTexNoise2D(noisetex, worldXZ * 0.00072 + vec2(3.7, 8.1), noiseRes);
+    float macro   = texFbm2D(noisetex, worldXZ * 0.0022, 2, noiseRes);
+    float cellRaw = smoothTexNoise2D(noisetex, worldXZ * 0.0054 + vec2(5.2, 1.3), noiseRes);
+    // Gentle parabolic rounding centered at ~0.5 for crisp distinct puff clusters
+    float cellBillow = cellRaw * 0.72 + (1.0 - sq(cellRaw * 2.0 - 1.0)) * 0.28 - 0.045;
+
+    float baseNoise = macro * 0.60 + cellBillow * 0.26 + weather * 0.14;
+
+    // Cloud type varies from fair-weather flat cumulus to towering congestus / stormy thunderheads
+    cloudType = smoothstep(0.36, 0.76, weather * 0.55 + macro * 0.45);
+    float localTop = mix(0.46, 0.96, saturate(cloudType + rainFactor * 0.34));
+
+    // Crisp condensation floor + rounded upper dome + subtle storm anvil spread
+    float bottomFade = smoothstep(0.0, 0.13, heightFrac);
+    float topFade    = smoothstep(localTop, max(localTop * 0.36, 0.16), heightFrac);
     float heightMask = bottomFade * topFade;
+    if (heightMask <= 0.001) return 0.0;
 
-    float d = baseShape * heightMask;
+    float domeTaper = mix(0.0, 0.11, smoothstep(0.28, localTop, heightFrac)) * (1.0 - rainFactor * 0.45);
+    float anvil     = rainFactor * smoothstep(0.55, 0.85, heightFrac) * smoothstep(1.0, 0.80, heightFrac) * 0.10;
 
-    // Coverage threshold remapping
-    float threshold = mix(0.66, 0.22, saturate(coverage));
-    d = smoothstep(threshold, threshold + 0.24, d);
+    float effCov    = saturate(coverage + (weather - 0.5) * 0.22 * (1.0 - rainFactor * 0.60));
+    float threshold = mix(0.68, 0.24, effCov) + domeTaper - anvil;
 
-    if (d <= 0.001) return 0.0;
+    float shaped = baseNoise * mix(0.76, 1.0, heightMask);
+    return smoothstep(threshold, threshold + 0.23, shaped) * heightMask;
+}
 
-    // 3D volumetric billow erosion carves authentic cauliflower puffs & crevices
-    if (octaves >= 2) {
-        vec3 dp = (pos + wind * 1.30) * 0.0082;
-        float detail1 = fbm3D(dp, octaves);
-        // Secondary fine wispy turbulence along upper cloud domes
-        float billow = 1.0 - abs(detail1 * 2.0 - 1.0);
-        float detailMix = mix(detail1, billow, 0.32 * heightFrac);
-        float erodeAmt = mix(0.46, 0.24, heightFrac);
-        d = saturate(d - (1.0 - detailMix) * erodeAmt * (1.0 - d * 0.52));
+// Apply 3D volumetric cauliflower Worley + wispy noisetex erosion to an already-sampled 2D base density
+float erodeCloudDensity(float base, vec3 pos, float heightFrac, float time, int detailLevel) {
+    if (base <= 0.001) return 0.0;
+    if (detailLevel <= 0) return base;
+
+    const float noiseRes = float(noiseTextureResolution);
+    // Upward thermal convection drift makes cumulus turrets gently billow over time
+    vec3 dp = (pos + vec3(time * 3.6, -time * 0.45, time * 1.75)) * 0.0092;
+
+    float detail;
+    if (detailLevel == 1) {
+        float n3 = smoothTexNoise3D(noisetex, dp, noiseRes);
+        detail = mix(n3, 1.0 - sq(n3 * 2.0 - 1.0), 0.42);
+    } else {
+        float wPuff = worley3DFast(dp * 1.15);
+        float wisp  = smoothTexNoise3D(noisetex, dp * 2.45 + vec3(4.3, -time * 0.08, 7.1), noiseRes);
+        if (detailLevel >= 3) {
+            float fineWisp = smoothTexNoise3D(noisetex, dp * 4.90 - vec3(time * 0.14, 1.9, time * 0.09), noiseRes);
+            wisp = wisp * 0.68 + fineWisp * 0.32;
+        }
+        // Plump Worley cauliflower domes in mid-body, wispy wind-sheared tufts along upper crowns
+        detail = mix(wPuff, wisp, mix(0.28, 0.56, smoothstep(0.35, 0.92, heightFrac)));
     }
 
-    return d;
+    float erodeStrength = mix(0.32, 0.56, smoothstep(0.06, 0.84, heightFrac));
+    float erode = (1.0 - detail) * erodeStrength * (1.0 - base * 0.48);
+    float d = remap(base, erode, 1.0, 0.0, 1.0);
+
+    // Denser sculpted crowns with softly grounded condensation bases
+    return d * mix(0.74, 1.18, smoothstep(0.0, 0.42, heightFrac));
+}
+
+// Sculpted 3D towering cumulus density field (2D early-out -> 3D Worley cauliflower + wispy turbulence)
+// detailLevel: 0 = fast 2D base only, 1 = 3D noisetex billow, 2 = 3D Worley + wisp, 3 = Ultra dual-octave wisp
+float sampleCloudDensity(vec3 pos, float heightFrac, float time, float coverage, float rainFactor, int detailLevel) {
+    float cloudType = 0.0;
+    float base = sampleCloudBase(pos, heightFrac, time, coverage, rainFactor, cloudType);
+    return erodeCloudDensity(base, pos, heightFrac, time, detailLevel);
+}
+
+// Ultra-fast cloud shadow projection for Volumetric Fog & Godrays (synchronized with 3D cloud deck)
+float getFastCloudShadow(vec3 worldPos, vec3 lightDir, float time, float rainStrength) {
+#if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
+    return 1.0;
+#else
+#ifndef VOLUMETRIC_CLOUDS
+    return 1.0;
+#else
+    if (lightDir.y < 0.06) return 1.0;
+    float t = (CLOUD_ALTITUDE + 42.0 - worldPos.y) / max(lightDir.y, 0.16);
+    if (t < 0.0 || t > 2200.0) return 1.0;
+    vec3 p = worldPos + lightDir * t;
+    float cov = mix(CLOUD_COVERAGE, 0.86, rainStrength);
+    float ct = 0.0;
+    float d = sampleCloudBase(p, 0.34, time, cov, rainStrength, ct);
+    return mix(1.0, 0.32, saturate(d * 1.45));
+#endif
+#endif
 }
 
 // Fast cloud shadow projection onto terrain & water (works with either or both layers!)
@@ -54,26 +128,28 @@ float getCloudShadow(vec3 worldPos, vec3 lightDir, float time, float rainStrengt
 #if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
     return 1.0;
 #else
-    if (lightDir.y < 0.08) return 1.0;
+    if (lightDir.y < 0.06) return 1.0;
     float shadow = 1.0;
 #ifdef VOLUMETRIC_CLOUDS
     {
-        float t = (CLOUD_ALTITUDE + 36.0 - worldPos.y) / max(lightDir.y, 0.18);
-        if (t >= 0.0 && t <= 1900.0) {
+        float t = (CLOUD_ALTITUDE + 42.0 - worldPos.y) / max(lightDir.y, 0.16);
+        if (t >= 0.0 && t <= 2200.0) {
             vec3 p = worldPos + lightDir * t;
-            float cov = mix(CLOUD_COVERAGE, 0.85, rainStrength);
-            float d = sampleCloudDensity(p, 0.34, time, cov, 1);
-            shadow = min(shadow, mix(1.0, 0.42, saturate(d * 1.40)));
+            float cov = mix(CLOUD_COVERAGE, 0.86, rainStrength);
+            float ct = 0.0;
+            float d = sampleCloudBase(p, 0.34, time, cov, rainStrength, ct);
+            shadow = min(shadow, mix(1.0, 0.38, saturate(d * 1.45)));
         }
     }
 #endif
 #ifdef PLANAR_CLOUDS
     {
-        float tP = (CLOUD_ALTITUDE + 340.0 - worldPos.y) / max(lightDir.y, 0.20);
+        const float noiseRes = float(noiseTextureResolution);
+        float tP = (CLOUD_ALTITUDE + 360.0 - worldPos.y) / max(lightDir.y, 0.20);
         if (tP >= 0.0 && tP <= 3200.0) {
-            vec2 pp = (worldPos.xz + lightDir.xz * tP) * 0.00052 + vec2(time * 0.0038, time * 0.0016);
-            float str = fbm2D(pp * 1.65, 2);
-            float pShad = mix(1.0, 0.86, smoothstep(0.56, 0.88, str) * (1.0 - rainStrength * 0.7));
+            vec2 pp = (worldPos.xz + lightDir.xz * tP) * 0.00050 + vec2(time * 0.0038, time * 0.0016);
+            float str = texFbm2D(noisetex, pp * 1.65, 2, noiseRes);
+            float pShad = mix(1.0, 0.88, smoothstep(0.56, 0.88, str) * (1.0 - rainStrength * 0.72));
             shadow *= pShad;
         }
     }
@@ -83,91 +159,123 @@ float getCloudShadow(vec3 worldPos, vec3 lightDir, float time, float rainStrengt
 }
 
 // ------------------------------------------------------------------------------
-// High-Altitude Planar Cloud Layer (Wispy Cirrus + Soft Stratus Veil)
+// High-Altitude Planar Cloud Layer (Wind-Swept Cirrus Filaments + Stratus Veil)
 // Independently controlled by #ifdef PLANAR_CLOUDS (default ON, coexists with 3D!)
 // ------------------------------------------------------------------------------
 vec4 evaluatePlanarClouds(vec3 dir, vec3 camPos, AtmosphereParams a, float time) {
 #ifndef PLANAR_CLOUDS
     return vec4(0.0);
 #else
-    if (dir.y < 0.025) return vec4(0.0);
+    if (dir.y < 0.022) return vec4(0.0);
     float planarAlt = CLOUD_ALTITUDE + 360.0;
-    float dist = (planarAlt - camPos.y) / max(dir.y, 0.045);
+    if (camPos.y >= planarAlt - 10.0) return vec4(0.0);
+    float dist = (planarAlt - camPos.y) / max(dir.y, 0.042);
     if (dist < 0.0 || dist > 18000.0) return vec4(0.0);
 
-    vec2 p = (camPos.xz + dir.xz * dist) * 0.00046 + vec2(time * 0.0035, time * 0.0015);
-    // Graceful wind-swept high-altitude cirrus filaments + soft stratus patches
-    float warp    = fbm2D(p * 1.55, 3);
-    float cirrus  = fbm2D(vec2(p.x * 1.75 + warp * 1.15, p.y * 1.25 - warp * 0.55), 4);
-    float stratus = fbm2D(p * 0.95 + vec2(-time * 0.0012, time * 0.0018), 3);
+    const float noiseRes = float(noiseTextureResolution);
+    vec2 p = (camPos.xz + dir.xz * dist) * 0.00044 + vec2(time * 0.0036, time * 0.0015);
+    // Anisotropic domain-warped high-altitude cirrus streaks + soft stratus veil
+    float warp    = texFbm2D(noisetex, p * 1.45, 2, noiseRes);
+    vec2 streakUV = vec2(p.x * 2.10 + warp * 1.25, p.y * 0.92 - warp * 0.50);
+    float cirrus  = texFbm2D(noisetex, streakUV, 3, noiseRes);
+    float stratus = texFbm2D(noisetex, p * 0.92 + vec2(-time * 0.0012, time * 0.0018), 2, noiseRes);
 
-    float cAlpha = smoothstep(0.57, 0.88, cirrus) * 0.24
-                 + smoothstep(0.54, 0.84, stratus) * 0.14;
-    float horizFade = smoothstep(0.025, 0.20, dir.y) * exp(-dist * 0.00008);
-    float alpha = saturate(cAlpha) * horizFade * (1.0 - a.rainFactor * 0.75);
+    float wispBand = smoothstep(0.54, 0.86, cirrus) * (0.65 + 0.35 * smoothstep(0.45, 0.80, warp));
+    float cAlpha   = wispBand * 0.28 + smoothstep(0.56, 0.86, stratus) * 0.14;
+    float horizFade = smoothstep(0.022, 0.19, dir.y) * exp(-dist * 0.000075);
+    float alpha = saturate(cAlpha) * horizFade * (1.0 - a.rainFactor * 0.78);
     if (alpha <= 0.002) return vec4(0.0);
 
     float cosTheta = dot(dir, a.lightDir);
-    float forward = 0.52 + 1.05 * phaseHG(cosTheta, 0.62);
-    vec3 col = a.directColor * 0.13 * forward
-             + mix(a.skyHorizon, a.skyZenith, 0.25) * 0.68
-             + a.skySunsetTint * 0.54;
+    float forward  = 0.56 + 1.15 * phaseHG(cosTheta, 0.64);
+    float rimGlow  = safePow(saturate(cosTheta), 6.0) * 0.35;
+    vec3 col = a.directColor * (0.14 * forward + 0.12 * rimGlow)
+             + mix(a.skyHorizon, a.skyZenith, 0.28) * 0.64
+             + a.skySunsetTint * (0.58 + 0.42 * safePow(saturate(cosTheta * 0.5 + 0.5), 2.0));
     return vec4(max(col, vec3(0.0)), alpha);
 #endif
 }
 
+// Fast analytic bounding check to skip cloud-terrain compositing on 99% of ground pixels
+bool rayMightHitClouds(vec3 worldDir, vec3 camPos, float maxDist, float rainFactor) {
+#if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
+    return false;
+#else
+#ifndef VOLUMETRIC_CLOUDS
+    return false;
+#else
+    float cloudBase = CLOUD_ALTITUDE;
+    float cloudTop  = cloudBase + mix(120.0, 175.0, rainFactor);
+    if (camPos.y >= cloudBase - 2.0) {
+        return camPos.y <= cloudTop + 2.0 || worldDir.y < -0.005;
+    }
+    // Below cloud deck: only intersects before terrain if endpoint + earth curvature reaches cloudBase
+    float endY = camPos.y + worldDir.y * maxDist;
+    float maxCurvLift = (maxDist * maxDist) / (2.0 * CLOUD_EARTH_R);
+    return (endY + maxCurvLift) > (cloudBase - 2.0);
+#endif
+#endif
+}
+
 // ------------------------------------------------------------------------------
-// Main Dual-Layer Cloud Renderer:
-// Renders true 3D Volumetric Cumulus Clouds (VOLUMETRIC_CLOUDS) in front of the
-// High-Altitude Planar Cloud Layer (PLANAR_CLOUDS), plus Thunderstorm Flash Glow!
+// Core 3D Volumetric Cumulus + High-Altitude Planar Cloud Integrator
+// Supports both sky rendering (includePlanar=true) and terrain-occluded 3D cloud
+// compositing (includePlanar=false, soft mountain depth feathering + aerial haze)
 // ------------------------------------------------------------------------------
-vec4 renderVolumetricClouds(
+vec4 renderVolumetricCloudsCore(
     vec3 worldDir,
     vec3 camPos,
     AtmosphereParams a,
     float time,
     float dither,
     float maxDist,
-    vec4 lightningBoltPos
+    vec4 lightningBoltPos,
+    bool includePlanar,
+    bool terrainOccluded,
+    vec3 aerialSkyCol
 ) {
 #if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
     return vec4(0.0);
 #else
     vec3 dir = safeNormalize(worldDir);
-    // High-altitude planar cloud backdrop (runs whenever PLANAR_CLOUDS is enabled)
-    vec4 planar = evaluatePlanarClouds(dir, camPos, a, time);
 
 #ifndef VOLUMETRIC_CLOUDS
-    return vec4(planar.rgb * planar.a, planar.a);
+    if (!includePlanar) return vec4(0.0);
+    vec4 planarOnly = evaluatePlanarClouds(dir, camPos, a, time);
+    return vec4(planarOnly.rgb * planarOnly.a, planarOnly.a);
 #else
-    if (dir.y < 0.006 && camPos.y < CLOUD_ALTITUDE) {
+    float cloudBase = CLOUD_ALTITUDE;
+    // Tall sculpted 3D cumulus deck (120 blocks clear -> 175 blocks stormy thunderheads!)
+    float cloudThickness = mix(120.0, 175.0, a.rainFactor);
+    float cloudTop = cloudBase + cloudThickness;
+
+    // Fast early-out when well below cloud base and looking below horizon
+    if (dir.y < -0.06 && camPos.y < cloudBase - 24.0) {
+        if (!includePlanar) return vec4(0.0);
+        vec4 planar = evaluatePlanarClouds(dir, camPos, a, time);
         return vec4(planar.rgb * planar.a, planar.a);
     }
 
-    float cloudBase = CLOUD_ALTITUDE;
-    // Tall sculpted 3D cumulus deck (115 blocks clear -> 165 blocks stormy thunderheads!)
-    float cloudThickness = mix(115.0, 165.0, a.rainFactor);
-    float cloudTop = cloudBase + cloudThickness;
-
-    // Exact cancellation-free spherical-shell ray intersection (R = 31250 -> gentle Earth curvature
-    // k = 1/(2R) = 1.6e-5) so clouds curve naturally down toward the horizon without slicing tops
-    // or popping out when flying near cloudTop!
-    const float EARTH_R = 31250.0;
-    float rEye = EARTH_R + camPos.y;
-    float b = rEye * dir.y;
-    float cBase = (camPos.y - cloudBase) * (2.0 * EARTH_R + camPos.y + cloudBase);
-    float cTop  = (camPos.y - cloudTop)  * (2.0 * EARTH_R + camPos.y + cloudTop);
+    // Exact cancellation-free spherical-shell ray intersection
+    float rEye  = CLOUD_EARTH_R + camPos.y;
+    float b     = rEye * dir.y;
+    float cBase = (camPos.y - cloudBase) * (2.0 * CLOUD_EARTH_R + camPos.y + cloudBase);
+    float cTop  = (camPos.y - cloudTop)  * (2.0 * CLOUD_EARTH_R + camPos.y + cloudTop);
     float discBase = b * b - cBase;
     float discTop  = b * b - cTop;
 
     float tStart = 0.0;
     float tEnd   = 0.0;
     if (camPos.y < cloudBase) {
-        if (discBase < 0.0 || discTop < 0.0) return vec4(planar.rgb * planar.a, planar.a);
+        if (discBase < 0.0 || discTop < 0.0) {
+            if (!includePlanar) return vec4(0.0);
+            vec4 planar = evaluatePlanarClouds(dir, camPos, a, time);
+            return vec4(planar.rgb * planar.a, planar.a);
+        }
         tStart = max(-b + sqrt(discBase), 0.0);
         tEnd   = max(-b + sqrt(discTop),  0.0);
     } else if (camPos.y <= cloudTop) {
-        tStart = 4.0;
+        tStart = 3.0;
         if (dir.y < 0.0 && discBase >= 0.0) {
             float tHitBase = -b - sqrt(discBase);
             tEnd = tHitBase > tStart ? tHitBase : max(-b + sqrt(max(discTop, 0.0)), tStart);
@@ -175,7 +283,11 @@ vec4 renderVolumetricClouds(
             tEnd = max(-b + sqrt(max(discTop, 0.0)), tStart);
         }
     } else {
-        if (dir.y >= 0.0 || discTop < 0.0) return vec4(planar.rgb * planar.a, planar.a);
+        if (dir.y >= 0.0 || discTop < 0.0) {
+            if (!includePlanar) return vec4(0.0);
+            vec4 planar = evaluatePlanarClouds(dir, camPos, a, time);
+            return vec4(planar.rgb * planar.a, planar.a);
+        }
         float sqrtTop = sqrt(discTop);
         tStart = max(-b - sqrtTop, 0.0);
         if (discBase >= 0.0) {
@@ -185,119 +297,271 @@ vec4 renderVolumetricClouds(
         }
     }
 
-    tEnd = min(tEnd, min(maxDist, 3600.0));
-    if (tEnd <= tStart + 1.0) return vec4(planar.rgb * planar.a, planar.a);
-
-#if CLOUD_QUALITY == 1
-    const int STEPS = 18;
-    const int LIGHT_STEPS = 3;
-    const int OCTAVES = 2;
-#elif CLOUD_QUALITY == 2
-    const int STEPS = 28;
-    const int LIGHT_STEPS = 4;
-    const int OCTAVES = 3;
-#else
-    const int STEPS = 42;
-    const int LIGHT_STEPS = 5;
-    const int OCTAVES = 3;
-#endif
-
-    float stepSize = (tEnd - tStart) / float(STEPS);
-    float coverage = mix(CLOUD_COVERAGE, 0.86, a.rainFactor);
-
-    // Dual-lobe Henyey-Greenstein phase (bright Mie silver lining + soft back-scatter)
-    float cosTheta = dot(dir, a.lightDir);
-    float phase = mix(phaseHG(cosTheta, 0.74), phaseHG(cosTheta, -0.25), 0.28);
-    float silverLining = safePow(saturate(cosTheta), 10.0) * 0.48 * (1.0 - a.rainFactor * 0.65);
-
-    vec3 sunCol = a.directColor * mix(0.96, 0.46, a.rainFactor);
-    vec3 ambTop = mix(a.skyZenith, a.skyHorizon, 0.48) * 1.18;
-    vec3 ambBot = mix(a.ambientSky * 0.64, a.skyHorizon * 0.42, 0.50);
-
-    vec3 accumLight = vec3(0.0);
-    float transmittance = 1.0;
-
-    float t = tStart + dither * stepSize;
-    for (int i = 0; i < STEPS; i++) {
-        if (transmittance < 0.015) break;
-        vec3 pos = camPos + dir * t;
-        // Exact altitude above the curved cloud shell (matches spherical intersection!)
-        float horizDist = length(pos.xz - camPos.xz);
-        float curvedAlt = pos.y + (horizDist * horizDist) / (2.0 * EARTH_R);
-        float hFrac = saturate((curvedAlt - cloudBase) / cloudThickness);
-
-        float density = sampleCloudDensity(pos, hFrac, time, coverage, OCTAVES);
-        if (density > 0.002) {
-            // Directional sun/moon self-shadow march
-            float lightTau = 0.0;
-            float lStep = cloudThickness * 0.14;
-            vec3 lDir = a.lightDir;
-            lDir.y = max(lDir.y, 0.16);
-            lDir = safeNormalize(lDir);
-
-            for (int j = 0; j < LIGHT_STEPS; j++) {
-                vec3 lPos = pos + lDir * (lStep * (float(j) + 0.5));
-                float lHoriz = length(lPos.xz - camPos.xz);
-                float lAlt = lPos.y + (lHoriz * lHoriz) / (2.0 * EARTH_R);
-                float lh = saturate((lAlt - cloudBase) / cloudThickness);
-                lightTau += sampleCloudDensity(lPos, lh, time, coverage, j == 0 ? 2 : 1) * lStep * 0.040;
-            }
-
-            // Two-octave Beer-Powder multi-scattering (sculpted dark storm bases + luminous puffy tops)
-            float directAtten = mix(exp(-lightTau), exp(-lightTau * 0.26) * 0.58, 0.42);
-            float powder = 1.0 - 0.58 * exp(-density * stepSize * 0.085);
-
-            vec3 directScatter = sunCol * directAtten * (phase * 4.0 + silverLining * 1.2) * powder;
-            // Warm golden-rose sunset under-lighting across cloud bellies & sculpted rims
-            vec3 sunsetBelly = mix(a.skySunsetTint * vec3(1.18, 0.72, 0.52), a.skySunsetTint * 1.25, hFrac);
-            directScatter += sunsetBelly * (0.24 + 0.76 * directAtten) * (0.58 + 0.42 * (1.0 - hFrac)) * 0.94;
-
-            vec3 ambientScatter = mix(ambBot, ambTop, smoothstep(0.0, 0.85, hFrac));
-            // Subtle interior height occlusion gives cumulus bottoms authentic 3D depth
-            ambientScatter *= mix(0.68, 1.12, smoothstep(0.0, 0.72, hFrac));
-
-#ifdef LIGHTNING_EFFECTS
-            // Electrifying thunderstorm internal cloud illumination when a lightning bolt strikes!
-            if (lightningBoltPos.w > 0.5) {
-                vec3 toBolt = (camPos + lightningBoltPos.xyz) - pos;
-                float boltHorizD2 = dot(toBolt.xz, toBolt.xz) + 1800.0;
-                float boltFlash = 14000.0 / boltHorizD2;
-                ambientScatter += vec3(0.55, 0.76, 1.35) * min(boltFlash, 4.5) * (1.15 - 0.55 * hFrac);
-            }
-#endif
-
-            vec3 stepRadiance = directScatter + ambientScatter;
-
-            float sigma = density * stepSize * 0.038;
-            float stepTrans = exp(-sigma);
-            accumLight += transmittance * stepRadiance * (1.0 - stepTrans);
-            transmittance *= stepTrans;
-        }
-        t += stepSize;
+    tEnd = min(tEnd, min(maxDist, 3800.0));
+    if (tEnd <= tStart + 1.0) {
+        if (!includePlanar) return vec4(0.0);
+        vec4 planar = evaluatePlanarClouds(dir, camPos, a, time);
+        return vec4(planar.rgb * planar.a, planar.a);
     }
 
-    float cloudAlpha = 1.0 - transmittance;
-    // Distance aerial perspective blend into horizon sky
-    float distFade = exp(-max(tStart, 0.0) * 0.00044) * smoothstep(0.006, 0.10, abs(dir.y));
-    cloudAlpha *= distFade;
-    accumLight *= distFade;
+#if CLOUD_QUALITY == 1
+    const int MAX_STEPS   = 24;
+    const int LIGHT_STEPS = 3;
+    const int DETAIL      = 1;
+#elif CLOUD_QUALITY == 2
+    const int MAX_STEPS   = 36;
+    const int LIGHT_STEPS = 5;
+    const int DETAIL      = 2;
+#else
+    const int MAX_STEPS   = 52;
+    const int LIGHT_STEPS = 6;
+    const int DETAIL      = 3;
+#endif
 
-    // Composite 3D volumetric cumulus smoothly IN FRONT OF high-altitude planar cloud layer!
-    vec3 finalCol = accumLight + planar.rgb * planar.a * (1.0 - cloudAlpha);
-    float finalAlpha = saturate(cloudAlpha + planar.a * (1.0 - cloudAlpha));
-    return vec4(max(finalCol, vec3(0.0)), finalAlpha);
+    float raySpan   = tEnd - tStart;
+    // Clamp minimum step size so thin cloud slivers clipping against mountain peaks exit in a few steps
+    float baseStep  = max(raySpan / (float(MAX_STEPS) * 1.12), 2.5);
+    float coverage  = mix(CLOUD_COVERAGE, 0.86, a.rainFactor);
+
+    // Precompute 3-octave multi-scattering phase functions outside raymarch loop
+    float cosTheta = dot(dir, a.lightDir);
+    float silverLining = safePow(saturate(cosTheta), 14.0) * 0.58 * (1.0 - a.rainFactor * 0.68);
+    float phase0 = dualPhaseHG(cosTheta, 0.76, -0.26, 0.24) * 3.8 + silverLining;
+    float phase1 = phaseHG(cosTheta, 0.34) * 3.6;
+    float phase2 = phaseHG(cosTheta, 0.06) * 3.2;
+    float forwardBias = smoothstep(-0.15, 0.65, cosTheta);
+
+    vec3 sunCol = a.directColor * mix(0.96, 0.44, a.rainFactor);
+    vec3 ambTop = mix(a.skyZenith, a.skyHorizon, 0.60) * mix(0.54, 0.78, a.rainFactor)
+                + vec3(luminance(a.skyHorizon)) * mix(0.16, 0.08, a.rainFactor);
+    vec3 ambBot = mix(a.ambientSky * 0.54, a.skyHorizon * 0.36, 0.44) + a.ambientGround * 0.32;
+
+    // Normalized sun/moon light direction (clamped min pitch avoids infinite light paths at horizon)
+    vec3 lDir = a.lightDir;
+    lDir.y = max(lDir.y, 0.15);
+    lDir = safeNormalize(lDir);
+
+    float maxLightReach = cloudThickness * 1.45;
+    const float INV_LIGHT_STEPS = 1.0 / float(LIGHT_STEPS);
+    // Independent golden-ratio dither for light-march breaks diagonal correlation
+    float lJitter = fract(dither + 0.61803398875);
+    float extinctScale = mix(0.036, 0.048, a.rainFactor);
+    float featherSpan = clamp(baseStep * 1.5, 8.0, 24.0);
+    float invRaySpan  = 1.0 / max(raySpan, 1.0);
+
+    vec3 accumLight    = vec3(0.0);
+    float transmittance = 1.0;
+    float weightedDist  = 0.0;
+    float distWeightSum = 0.0;
+
+    // Adaptive empty-space skipping: march at 1.8x stride through clear sky, backtrack on cloud hit
+    float t = tStart + dither * min(baseStep * 0.82, raySpan);
+    bool inCloud = false;
+    int emptyCount = 0;
+
+    for (int i = 0; i < MAX_STEPS; i++) {
+        if (transmittance < 0.012 || t >= tEnd) break;
+
+        // Progressive radial expansion: ~27% finer near entry, smoothly wider toward far end, spans full raySpan
+        float progress    = saturate((t - tStart) * invRaySpan);
+        float distExpand  = mix(0.82, 1.48, progress);
+        float nominalStep = baseStep * distExpand;
+        float marchStep   = inCloud ? min(nominalStep, tEnd - t) : min(nominalStep * 1.80, tEnd - t);
+
+        vec3 pos = camPos + dir * t;
+        float curvedAlt = getCloudCurvedAlt(pos, camPos);
+        float hFrac = saturate((curvedAlt - cloudBase) / cloudThickness);
+
+        float ct = 0.0;
+        float baseD = sampleCloudBase(pos, hFrac, time, coverage, a.rainFactor, ct);
+
+        if (baseD <= 0.001) {
+            if (inCloud) {
+                emptyCount++;
+                if (emptyCount >= 2) {
+                    inCloud = false;
+                }
+            }
+            t += marchStep;
+            continue;
+        }
+
+        // First cloud entry while fast-skipping: backtrack half a stride to preserve crisp entry silhouette
+        if (!inCloud) {
+            inCloud = true;
+            emptyCount = 0;
+            float backT = max(t - nominalStep * 0.85, tStart);
+            if (backT < t - 0.5) {
+                t = backT;
+                pos = camPos + dir * t;
+                curvedAlt = getCloudCurvedAlt(pos, camPos);
+                hFrac = saturate((curvedAlt - cloudBase) / cloudThickness);
+                baseD = sampleCloudBase(pos, hFrac, time, coverage, a.rainFactor, ct);
+            }
+        } else {
+            emptyCount = 0;
+        }
+
+        float integStep = min(nominalStep, tEnd - t);
+        float density = erodeCloudDensity(baseD, pos, hFrac, time, DETAIL);
+        if (density > 0.002) {
+            // Soft terrain intersection feathering so clouds wrap smoothly around mountain peaks
+            if (terrainOccluded) {
+                density *= smoothstep(0.0, featherSpan, maxDist - t);
+            }
+
+            if (density > 0.001) {
+                // Exponentially expanding directional light-march (local crevices -> cloud-to-cloud shadows)
+                float lightTau = 0.0;
+                for (int j = 0; j < LIGHT_STEPS; j++) {
+                    float lf0 = float(j) * INV_LIGHT_STEPS;
+                    float lf1 = float(j + 1) * INV_LIGHT_STEPS;
+                    float ld0 = maxLightReach * (lf0 * lf0);
+                    float ld1 = maxLightReach * (lf1 * lf1);
+                    float ldt = ld1 - ld0;
+                    float lDist = mix(ld0, ld1, 0.35 + 0.45 * lJitter);
+                    vec3 lPos = pos + lDir * lDist;
+                    float lAlt = getCloudCurvedAlt(lPos, camPos);
+                    if (lAlt >= cloudTop) break;
+                    if (lAlt <= cloudBase) continue;
+                    float lh = (lAlt - cloudBase) / cloudThickness;
+                    int lDetail = (j == 0 && DETAIL >= 2) ? 1 : 0;
+                    lightTau += sampleCloudDensity(lPos, lh, time, coverage, a.rainFactor, lDetail) * ldt * 0.034;
+                    if (lightTau > 6.5) break;
+                }
+
+                // True step-independent Beer-Powder + 3-Octave Multi-Scattering energy sum
+                float powder    = 1.0 - 0.68 * exp(-lightTau * 2.15);
+                float effPowder = mix(powder, 1.0, forwardBias * 0.78);
+                float ms0 = exp(-lightTau) * effPowder;
+                float ms1 = exp(-lightTau * 0.30) * 0.62;
+                float ms2 = exp(-lightTau * 0.09) * 0.36;
+
+                vec3 directScatter = sunCol * (ms0 * phase0 + ms1 * phase1 + ms2 * phase2);
+
+                // Warm golden-rose sunset under-lighting across sculpted cloud bellies & rims
+                vec3 sunsetBelly = mix(a.skySunsetTint * vec3(1.18, 0.70, 0.48), a.skySunsetTint * 1.24, hFrac);
+                float sunLitHint = mix(ms1, ms0, 0.45);
+                directScatter += sunsetBelly * (0.22 + 0.78 * sunLitHint) * (0.56 + 0.44 * (1.0 - hFrac)) * 0.92;
+
+                // Vertical ambient occlusion & density self-shadowing give undersides authentic 3D mass
+                vec3 ambientScatter = mix(ambBot, ambTop, smoothstep(0.0, 0.84, hFrac));
+                float ambAO = mix(0.54, 1.08, smoothstep(0.0, 0.76, hFrac))
+                            * mix(0.68, 1.0, exp(-density * 0.90));
+                ambientScatter *= ambAO;
+
+#ifdef LIGHTNING_EFFECTS
+                // Electrifying internal thunderhead illumination when a lightning bolt strikes
+                if (lightningBoltPos.w > 0.5) {
+                    vec3 toBolt = (camPos + lightningBoltPos.xyz) - pos;
+                    float boltD2 = dot(toBolt.xz, toBolt.xz) + 0.25 * toBolt.y * toBolt.y + 1600.0;
+                    float boltFlash = 14500.0 / boltD2;
+                    ambientScatter += vec3(0.55, 0.76, 1.38) * min(boltFlash, 4.6) * (1.15 - 0.50 * hFrac);
+                }
+#endif
+
+                vec3 stepRadiance = directScatter + ambientScatter;
+                float sigma = density * integStep * extinctScale;
+                float stepTrans = exp(-sigma);
+                float stepAlpha = 1.0 - stepTrans;
+                float contribW  = transmittance * stepAlpha;
+
+                accumLight    += contribW * stepRadiance;
+                weightedDist  += t * contribW;
+                distWeightSum += contribW;
+                transmittance *= stepTrans;
+            }
+        }
+        t += integStep;
+    }
+
+    float rawAlpha = 1.0 - transmittance;
+    float avgDist  = distWeightSum > 1e-5 ? (weightedDist / distWeightSum) : tStart;
+
+    // Keep nearby clouds fully solid when flying inside/above cloud deck while fading distant horizon seamlessly
+    float inDeckLift = saturate((camPos.y - cloudBase + 16.0) * 0.0045);
+    float horizFade  = smoothstep(0.004, 0.095, abs(dir.y) + inDeckLift);
+    float distTrans  = exp(-max(avgDist, 0.0) * mix(0.00034, 0.00056, a.rainFactor));
+
+    if (terrainOccluded) {
+        // Over terrain: preserve true cloud occlusion while shifting distant clouds into directional sky haze
+        vec3 cloudHazed = mix(aerialSkyCol * rawAlpha, accumLight, distTrans * horizFade);
+        return vec4(max(cloudHazed, vec3(0.0)), saturate(rawAlpha));
+    }
+
+    float cloudAlpha;
+    if (maxOf(aerialSkyCol) > 1e-5) {
+        // Physical sky-pass aerial perspective: distant clouds properly occlude sun/moon/stars behind them
+        // while their lit radiance dissolves seamlessly into atmospheric scattering (aerialSkyCol)!
+        cloudAlpha = rawAlpha * horizFade;
+        accumLight = mix(aerialSkyCol * cloudAlpha, accumLight * horizFade, distTrans);
+    } else {
+        float aerialTrans = distTrans * horizFade;
+        cloudAlpha = rawAlpha * aerialTrans;
+        accumLight *= aerialTrans;
+    }
+
+    // Defer high-altitude planar cloud evaluation until after 3D march (skip when opaque cumulus already blocks sky!)
+    if (includePlanar && cloudAlpha < 0.985) {
+        vec4 planar = evaluatePlanarClouds(dir, camPos, a, time);
+        accumLight += planar.rgb * planar.a * (1.0 - cloudAlpha);
+        cloudAlpha  = saturate(cloudAlpha + planar.a * (1.0 - cloudAlpha));
+    }
+
+    return vec4(max(accumLight, vec3(0.0)), cloudAlpha);
 #endif
 #endif
+}
+
+// Primary sky-pass entry point with atmospheric haze color (occludes stars/sun cleanly behind distant clouds)
+vec4 renderVolumetricClouds(
+    vec3 worldDir,
+    vec3 camPos,
+    AtmosphereParams a,
+    float time,
+    float dither,
+    float maxDist,
+    vec4 lightningBoltPos,
+    vec3 aerialSkyCol
+) {
+    return renderVolumetricCloudsCore(worldDir, camPos, a, time, dither, maxDist, lightningBoltPos, true, false, aerialSkyCol);
+}
+
+// Backward-compatible 7-argument overload
+vec4 renderVolumetricClouds(
+    vec3 worldDir,
+    vec3 camPos,
+    AtmosphereParams a,
+    float time,
+    float dither,
+    float maxDist,
+    vec4 lightningBoltPos
+) {
+    return renderVolumetricCloudsCore(worldDir, camPos, a, time, dither, maxDist, lightningBoltPos, true, false, vec3(0.0));
 }
 
 // Backward-compatible 6-argument overload
 vec4 renderVolumetricClouds(vec3 worldDir, vec3 camPos, AtmosphereParams a, float time, float dither, float maxDist) {
-    return renderVolumetricClouds(worldDir, camPos, a, time, dither, maxDist, vec4(0.0));
+    return renderVolumetricCloudsCore(worldDir, camPos, a, time, dither, maxDist, vec4(0.0), true, false, vec3(0.0));
+}
+
+// Terrain-occluded 3D cloud overlay (for flying in/above clouds & mountain peaks piercing clouds)
+vec4 renderVolumetricCloudsOverTerrain(
+    vec3 worldDir,
+    vec3 camPos,
+    AtmosphereParams a,
+    float time,
+    float dither,
+    float maxDist,
+    vec4 lightningBoltPos,
+    vec3 aerialSkyCol
+) {
+    return renderVolumetricCloudsCore(worldDir, camPos, a, time, dither, maxDist, lightningBoltPos, false, true, aerialSkyCol);
 }
 
 // ------------------------------------------------------------------------------
 // Fast Analytic Single-Plane Cloud Reflection (for Water & Glossy Reflections)
-// Respects both VOLUMETRIC_CLOUDS and PLANAR_CLOUDS cleanly!
+// Synchronized with sampleCloudBase + noisetex; respects VOLUMETRIC_CLOUDS & PLANAR_CLOUDS!
 // ------------------------------------------------------------------------------
 vec4 renderFastCloudReflection(vec3 worldDir, vec3 camPos, AtmosphereParams a, float time) {
 #if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
@@ -311,40 +575,41 @@ vec4 renderFastCloudReflection(vec3 worldDir, vec3 camPos, AtmosphereParams a, f
 
 #ifdef VOLUMETRIC_CLOUDS
     {
-        float planeAlt = CLOUD_ALTITUDE + 30.0;
+        float planeAlt = CLOUD_ALTITUDE + 36.0;
         float deltaY = planeAlt - camPos.y;
         if (deltaY > 1.0) {
-            float dist = deltaY / (dir.y + 0.055);
-            if (dist <= 3600.0) {
+            float dist = deltaY / (dir.y + 0.052);
+            if (dist <= 3800.0) {
                 vec3 hitPos = camPos + dir * dist;
                 float coverage = mix(CLOUD_COVERAGE, 0.86, a.rainFactor);
 
-                vec2 wind = vec2(time * 2.6, time * 1.3);
-                vec2 p = (hitPos.xz + wind) * 0.0021;
-                float base = mix(fbm2D(p, 3), fbm2D(p * 2.45 + vec2(5.2, 1.3), 2), 0.28);
-                float threshold = mix(0.66, 0.22, saturate(coverage));
-                float d = smoothstep(threshold, threshold + 0.24, base);
+                float ct = 0.0;
+                float d = sampleCloudBase(hitPos, 0.34, time, coverage, a.rainFactor, ct);
 
-                vec3 lDir = a.lightDir;
-                lDir.y = max(lDir.y, 0.22);
-                vec2 sunShift = (lDir.xz / lDir.y) * 38.0 * 0.0021;
-                float dSun = smoothstep(threshold, threshold + 0.24, fbm2D(p + sunShift, 2));
-                float litFactor = exp(-dSun * 1.70);
+                if (d > 0.002) {
+                    vec3 lDir = a.lightDir;
+                    lDir.y = max(lDir.y, 0.20);
+                    lDir = safeNormalize(lDir);
+                    vec3 sunHitPos = hitPos + lDir * 44.0;
+                    float ctS = 0.0;
+                    float dSun = sampleCloudBase(sunHitPos, 0.56, time, coverage, a.rainFactor, ctS);
+                    float litFactor = mix(exp(-dSun * 1.90), exp(-dSun * 0.45) * 0.65, 0.38);
 
-                float cosTheta = dot(dir, a.lightDir);
-                float phase = mix(phaseHG(cosTheta, 0.68), phaseHG(cosTheta, -0.22), 0.28);
-                float silver = safePow(saturate(cosTheta), 8.0) * 0.38 * (1.0 - a.rainFactor * 0.65);
+                    float cosTheta = dot(dir, a.lightDir);
+                    float phase  = dualPhaseHG(cosTheta, 0.70, -0.22, 0.26);
+                    float silver = safePow(saturate(cosTheta), 10.0) * 0.42 * (1.0 - a.rainFactor * 0.65);
 
-                vec3 sunCol = a.directColor * mix(0.90, 0.45, a.rainFactor);
-                vec3 ambCol = mix(a.ambientSky * 0.80, a.skyHorizon * 0.92, 0.45);
-                vec3 cloudCol = sunCol * litFactor * (phase * 3.1 + silver * 1.1)
-                              + a.skySunsetTint * mix(0.35, 1.0, litFactor) * 0.78
-                              + ambCol;
+                    vec3 sunCol = a.directColor * mix(0.92, 0.44, a.rainFactor);
+                    vec3 ambCol = mix(a.ambientSky * 0.68, a.skyHorizon * 0.78, 0.48) + a.ambientGround * 0.20;
+                    vec3 cloudCol = sunCol * litFactor * (phase * 3.4 + silver * 1.15)
+                                  + a.skySunsetTint * mix(0.32, 1.0, litFactor) * 0.82
+                                  + ambCol;
 
-                float distFade = exp(-dist * 0.00050) * smoothstep(0.015, 0.14, dir.y);
-                float alpha = saturate(d * 0.90) * distFade;
-                finalCol = cloudCol * alpha;
-                finalAlpha = alpha;
+                    float distFade = exp(-dist * 0.00042) * smoothstep(0.015, 0.14, dir.y);
+                    float alpha = saturate(d * 0.92) * distFade;
+                    finalCol = cloudCol * alpha;
+                    finalAlpha = alpha;
+                }
             }
         }
     }

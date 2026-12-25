@@ -140,6 +140,31 @@ float hash13(vec3 p3) {
     return fract((p3.x + p3.y) * p3.z);
 }
 
+vec3 hash33(vec3 p3) {
+    p3 = fract(p3 * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yxz + 33.33);
+    return fract((p3.xxy + p3.yxx) * p3.zyx);
+}
+
+// Mathematically seam-free 2x2x2 3D cellular Worley puff field (jitter 0.68 < sqrt(3) - 1 = 0.732).
+// Returns smooth parabolic dome peaks (1.0) separated by sharp concave crevices (0.0) for cumulus sculpting.
+float worley3DFast(vec3 p) {
+    vec3 base = floor(p - 0.5);
+    vec3 f = p - base; // guaranteed in [0.5, 1.5)
+    float minDist2 = 4.0;
+    for (int z = 0; z <= 1; z++) {
+        for (int y = 0; y <= 1; y++) {
+            for (int x = 0; x <= 1; x++) {
+                vec3 cell = vec3(float(x), float(y), float(z));
+                vec3 h = hash33(base + cell);
+                vec3 diff = (cell + 0.5 + (h - 0.5) * 0.68) - f;
+                minDist2 = min(minDist2, dot(diff, diff));
+            }
+        }
+    }
+    return saturate(1.0 - minDist2 * 0.95);
+}
+
 float valueNoise2D(vec2 p) {
     vec2 i = floor(p);
     vec2 f = fract(p);
@@ -173,6 +198,58 @@ float valueNoise3D(vec3 p) {
     return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
 }
 
+// Hardware-accelerated C1-smooth 2D value noise via Iris noisetex (1 textureLod tap, world-border safe)
+float smoothTexNoise2D(sampler2D noiseTex, vec2 p, float noiseRes) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    vec2 uv = (mod(i, noiseRes) + f + 0.5) / noiseRes;
+    return textureLod(noiseTex, uv, 0.0).r;
+}
+
+// Hardware-accelerated C1-smooth 3D value noise via Iris noisetex (2 textureLod taps, LOD-safe in raymarch loops)
+float smoothTexNoise3D(sampler2D noiseTex, vec3 p, float noiseRes) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float invRes = 1.0 / noiseRes;
+    vec3 im = mod(i, noiseRes);
+    const vec2 zStep = vec2(37.0, 17.0);
+    vec2 uvBase = im.xy + f.xy + 0.5;
+    vec2 uv0 = (uvBase + zStep * im.z) * invRes;
+    vec2 uv1 = uv0 + zStep * invRes;
+    float n0 = textureLod(noiseTex, uv0, 0.0).r;
+    float n1 = textureLod(noiseTex, uv1, 0.0).r;
+    return mix(n0, n1, f.z);
+}
+
+float texFbm2D(sampler2D noiseTex, vec2 p, int octaves, float noiseRes) {
+    float val = 0.0;
+    float amp = 0.5;
+    float norm = 0.0;
+    const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    for (int i = 0; i < octaves; i++) {
+        val += amp * smoothTexNoise2D(noiseTex, p, noiseRes);
+        norm += amp;
+        p = rot * p * 2.03 + vec2(17.1, 31.7);
+        amp *= 0.5;
+    }
+    return val / max(norm, 1e-4);
+}
+
+float texFbm3D(sampler2D noiseTex, vec3 p, int octaves, float noiseRes) {
+    float val = 0.0;
+    float amp = 0.5;
+    float norm = 0.0;
+    for (int i = 0; i < octaves; i++) {
+        val += amp * smoothTexNoise3D(noiseTex, p, noiseRes);
+        norm += amp;
+        p = p * 2.02 + vec3(13.7, 29.3, 47.1);
+        amp *= 0.5;
+    }
+    return val / max(norm, 1e-4);
+}
+
 float fbm2D(vec2 p, int octaves) {
     float val = 0.0;
     float amp = 0.5;
@@ -201,6 +278,11 @@ float phaseHG(float cosTheta, float g) {
     float g2 = g * g;
     float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 1e-4);
     return (1.0 - g2) / (4.0 * PI * denom * sqrt(denom));
+}
+
+// Dual-lobe Henyey-Greenstein Phase Function (forward Mie peak + soft back-scattering)
+float dualPhaseHG(float cosTheta, float gFwd, float gBack, float backWeight) {
+    return mix(phaseHG(cosTheta, gFwd), phaseHG(cosTheta, gBack), backWeight);
 }
 
 #endif
