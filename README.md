@@ -2,7 +2,7 @@
 
 [![CI & Release](https://github.com/X12101XX/Aetheris-Shaders/actions/workflows/ci.yml/badge.svg)](https://github.com/X12101XX/Aetheris-Shaders/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/X12101XX/Aetheris-Shaders)](https://github.com/X12101XX/Aetheris-Shaders/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
 
 专为现代 **Minecraft Java Edition（1.20.1 – 26.4.1+）**、**Iris Shaders（1.7 – 1.12.5+，完整支持 Vulkan 与 OpenGL 后端）** 与 **Sodium（0.6 – 0.9.4+）** 打造的高画质电影级光影包。
 
@@ -45,7 +45,7 @@
 仓库内置零第三方依赖的 Python 校验与打包脚本（需要 PATH 中存在 `glslangValidator`）：
 
 ```bash
-# 运行全部 59 对着色器 × 6 套预设（354 次 glslangValidator -l 链接）与配置/本地化静态检查
+# 运行全部 78 对着色器 × 8 套预设（624 次 glslangValidator -l 链接）与配置/本地化静态检查
 python scripts/validate_and_package.py
 
 # 校验通过后打包为可直接安装的 Iris 光影包 zip
@@ -54,9 +54,9 @@ python scripts/validate_and_package.py --package dist/Aetheris-Shaders-v1.0.0.zi
 
 ## CI/CD 流程
 
-- **持续集成（CI）**：每次 Push 到 `main` 或发起 Pull Request 时，GitHub Actions 会自动安装 `glslang-tools` 并运行完整的 354 组 GLSL 链接校验、Iris 选项扫描规则与中英文菜单一致性检查，并上传构建产物包。
+- **持续集成（CI）**：每次 Push 到 `main` 或发起 Pull Request 时，GitHub Actions 会自动安装 `glslang-tools` 并运行完整的 624 组 GLSL 链接校验、孤立着色器与选项范围检查、Iris 选项扫描规则及中英文菜单一致性检查，并上传构建产物包。
 - **自动发布（CD）**：推送 `v*` 格式标签（如 `v1.0.0`）时，校验通过后会自动创建 GitHub Release 并附带 `Aetheris-Shaders-vX.Y.Z.zip` 与 `SHA256SUMS.txt`。
 
 ## 许可证
 
-本项目基于 [MIT License](LICENSE) 开源。
+本项目采用 [MIT + No Capture License (MITNC-1.1)](LICENSE)（`LicenseRef-MITNC-1.1`，源码可用协议 / Source-Available License）发布。
