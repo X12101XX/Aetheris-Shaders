@@ -49,12 +49,10 @@ void main() {
 
     bool isUpper = texcoord.y < mc_midTexCoord.y;
     vec3 windOffset = computeWindOffset(worldPos, blockId, isUpper, frameTimeCounter, rainStrength, skylight);
-    if (dot(windOffset, windOffset) > 0.0) {
-        feetPos += windOffset;
-        shadowViewPos = shadowModelView * vec4(feetPos, 1.0);
-    }
-
-    vec4 clipPos = gl_ProjectionMatrix * shadowViewPos;
-    gl_Position = projectShadowCaster(clipPos, feetPos, shadowModelView, gl_ProjectionMatrix,
+    feetPos += windOffset;
+    mat4 shadowView = stableShadowView(shadowModelView, gl_ProjectionMatrix, cameraPosition,
+                                       float(shadowMapResolution));
+    vec4 clipPos = gl_ProjectionMatrix * (shadowView * vec4(feetPos, 1.0));
+    gl_Position = projectShadowCaster(clipPos, feetPos, shadowView, gl_ProjectionMatrix,
                                       vec2(shadowMapResolution), entityId == ENTITY_PLAYER);
 }

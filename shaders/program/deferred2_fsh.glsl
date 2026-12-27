@@ -47,6 +47,9 @@ in vec2 texcoord;
 layout(location = 0) out vec4 outColor;
 
 void main() {
+    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                       float(shadowMapResolution));
+    mat4 shadowInv = stableShadowInverse(shadowModelView, shadowView, shadowModelViewInverse);
     vec4 scene = texture(colortex0, texcoord);
     vec3 color = scene.rgb;
     float depth = texture(depthtex0, texcoord).r;
@@ -154,7 +157,7 @@ void main() {
         worldRT = traceWorldShadowReflection(
             shadowtex1, shadowcolor0, shadowcolor1,
             feetPos, worldGeoN, worldRefl, atm,
-            shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, viewDist
+            shadowView, shadowProjection, shadowProjectionInverse, shadowInv, viewDist
         );
 #endif
 

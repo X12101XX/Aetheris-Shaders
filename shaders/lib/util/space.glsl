@@ -68,34 +68,59 @@ float linearizeDepth(float depth, float nearPlane, float farPlane) {
 
 // ------------------------------------------------------------------------------
 // Shadow Map Perspective-Like Distortion & Exact Inverse (for RSM / RT-Reflections)
-// Allocates ~4x effective texel density near the player while keeping full range
+// Allocates ~3.4x effective texel density near the player while keeping full range
 // ------------------------------------------------------------------------------
 const float SHADOW_DISTORT_BIAS = 0.85;
 
-// Constant scale in the centre: translating a player here must not resize
-// their silhouette. A quadratic joins the original radial warp with matching
-// value and derivative at both ends. The outer 90% is unchanged.
-const float SHADOW_CORE = 0.05;
+// Keep nearby objects at a constant texel density. A quadratic joins the
+// linear core to the original radial warp with no discontinuity in slope.
+const float SHADOW_CORE = 0.16;
+const float SHADOW_JOIN = 0.18;
+const float SHADOW_BLEND = SHADOW_JOIN - SHADOW_CORE;
 const float SHADOW_BASE = 1.0 - SHADOW_DISTORT_BIAS;
-const float SHADOW_SCALE = SHADOW_BASE + 1.5 * SHADOW_DISTORT_BIAS * SHADOW_CORE;
+const float SHADOW_SCALE = SHADOW_BASE + 0.5 * SHADOW_DISTORT_BIAS * (SHADOW_CORE + SHADOW_JOIN);
 
 float getShadowDistortionFactor(vec2 shadowClipXY) {
     float r = length(shadowClipXY);
-    if (r >= 2.0 * SHADOW_CORE) return SHADOW_BASE + SHADOW_DISTORT_BIAS * r;
+    if (r >= SHADOW_JOIN) return SHADOW_BASE + SHADOW_DISTORT_BIAS * r;
     float x = max(r - SHADOW_CORE, 0.0);
-    return SHADOW_SCALE + (0.5 * SHADOW_DISTORT_BIAS / SHADOW_CORE) * x * x;
+    return SHADOW_SCALE + (0.5 * SHADOW_DISTORT_BIAS / SHADOW_BLEND) * x * x;
 }
 
 // Inverse radial derivative of r' = r / f(r): f^2 / (f - r f').
 float getShadowDistortionJacobian(float f) {
     if (f <= SHADOW_SCALE) return SHADOW_SCALE;
-    float slope = min(1.0, sqrt((f - SHADOW_SCALE) * (2.0 / (SHADOW_DISTORT_BIAS * SHADOW_CORE))));
-    float denom = SHADOW_SCALE - SHADOW_DISTORT_BIAS * SHADOW_CORE * slope * (1.0 + 0.5 * slope);
-    return f * f / denom;
+    if (f >= SHADOW_BASE + SHADOW_DISTORT_BIAS * SHADOW_JOIN) return f*f / SHADOW_BASE;
+    float x = sqrt((f - SHADOW_SCALE) * (2.0 * SHADOW_BLEND / SHADOW_DISTORT_BIAS));
+    return f*f / (f - (SHADOW_CORE + x) * (SHADOW_DISTORT_BIAS / SHADOW_BLEND) * x);
 }
 
-// Iris translates the light view as the camera moves within a shadow interval.
-// Lock only player geometry to whole shadow texels, leaving terrain in place.
+// Anchor the light-plane grid to the world. Iris' two-block recentering
+// otherwise moves a static edge by a fractional texel. Change the map centre
+// in single texels, so even the nonlinear outer region never steps two blocks.
+mat4 stableShadowView(mat4 mv, mat4 proj, vec3 camera, float resolution) {
+    vec2 pitch = (2.0 * SHADOW_SCALE / resolution) / vec2(proj[0][0], proj[1][1]);
+    // Bound the lever arm of solar rotation even at large coordinates.
+    // Match opposite tile edges modulo one texel, distributing the residual
+    // across the last eight blocks instead of jumping at the tile seam.
+    vec3 local = mod(camera + vec3(64.0, 0.0, 64.0), 128.0) - 64.0;
+    vec2 light = (mat3(mv) * local).xy;
+    vec3 seam = 0.5 * sign(local) * smoothstep(vec3(56.0), vec3(64.0), abs(local));
+    for (int axis = 0; axis < 3; ++axis) {
+        vec2 span = mv[axis].xy * 128.0;
+        light -= seam[axis] * (span - floor(span / pitch + 0.5) * pitch);
+    }
+    mv[3].xy = light - floor(light / pitch + 0.5) * pitch;
+    return mv;
+}
+
+// The rotation is unchanged. Undo the light-plane translation for RSM and RT.
+mat4 stableShadowInverse(mat4 original, mat4 aligned, mat4 inv) {
+    inv[3].xyz += mat3(inv) * (original[3].xyz - aligned[3].xyz);
+    return inv;
+}
+
+// Player geometry follows the camera rather than the world grid.
 // Use light-plane distance so a long shadow and its caster use the same offset.
 vec3 playerShadowGrid(vec3 feetPos, mat4 mv, mat4 proj, vec2 size) {
     vec2 local = (mat3(mv) * feetPos).xy;
@@ -122,14 +147,15 @@ vec3 undistortShadowScreenToClip(vec3 shadowScreenPos) {
     vec3 d = shadowScreenPos * 2.0 - 1.0;
     float rd = length(d.xy);
     float scale = SHADOW_SCALE;
-    const float joinScale = SHADOW_BASE + 2.0 * SHADOW_DISTORT_BIAS * SHADOW_CORE;
-    if (rd >= 2.0 * SHADOW_CORE / joinScale) {
+    const float joinScale = SHADOW_BASE + SHADOW_DISTORT_BIAS * SHADOW_JOIN;
+    if (rd >= SHADOW_JOIN / joinScale) {
         scale = SHADOW_BASE / max(1.0 - SHADOW_DISTORT_BIAS * rd, 0.02);
     } else if (rd > SHADOW_CORE / SHADOW_SCALE) {
-        // Solve f = SHADOW_SCALE + b*(rd*f - core)^2/(2*core).
-        float b = 1.0 + SHADOW_DISTORT_BIAS * rd;
-        float disc = b*b - (2.0 * SHADOW_DISTORT_BIAS / SHADOW_CORE) * joinScale * rd*rd;
-        scale = 2.0 * joinScale / (b + sqrt(max(disc, 0.0)));
+        // Solve f = SHADOW_SCALE + k*(rd*f - SHADOW_CORE)^2.
+        const float k = 0.5 * SHADOW_DISTORT_BIAS / SHADOW_BLEND;
+        const float c = SHADOW_SCALE + k * SHADOW_CORE * SHADOW_CORE;
+        float b = 1.0 + 2.0 * k * SHADOW_CORE * rd;
+        scale = 2.0 * c / (b + sqrt(max(b*b - 4.0*k*c*rd*rd, 0.0)));
     }
     return vec3(d.xy * scale, d.z * 2.0);
 }

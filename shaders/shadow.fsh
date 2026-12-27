@@ -3,7 +3,7 @@
 // ==============================================================================
 // Aetheris Shaders — Shadow Pass Fragment Shader (PCSS + Reflective Shadow Map)
 // shadowcolor0: Translucent tint/water marker + Opaque sunlit albedo (for RSM GI & RT reflections)
-// shadowcolor1: Encoded world-space surface normal + opaque solidity (B) + reflection eligibility (A)
+// shadowcolor1: Encoded world-space surface normal + opaque solidity (B) + player flag / foliage coverage (A)
 // ==============================================================================
 
 #include "/lib/settings.glsl"
@@ -40,7 +40,28 @@ void main() {
         return;
     }
 
-    vec4 texSample = texture(gtexture, texcoord);
+    // Integrate the projected texel footprint instead of flipping a whole
+    // shadow texel as a leaf hole passes its centre. Stay inside the sprite.
+    vec2 dx = dFdx(texcoord), dy = dFdy(texcoord);
+    vec4 texSample;
+    float coverage = 1.0;
+#if SHADOW_QUALITY > 0
+    if (blockId >= 10002 && blockId <= 10004) {
+        vec2 limit = max(tileHalfSize - 0.5 / vec2(textureSize(gtexture, 0)), vec2(0.0));
+        vec2 lo = midTexCoord - limit, hi = midTexCoord + limit;
+        vec2 u = 0.25 * (dx + dy), v = 0.25 * (dx - dy);
+        vec4 a = textureGrad(gtexture, clamp(texcoord + u, lo, hi), dx, dy);
+        vec4 b = textureGrad(gtexture, clamp(texcoord - u, lo, hi), dx, dy);
+        vec4 c = textureGrad(gtexture, clamp(texcoord + v, lo, hi), dx, dy);
+        vec4 d = textureGrad(gtexture, clamp(texcoord - v, lo, hi), dx, dy);
+        float sum = a.a + b.a + c.a + d.a;
+        coverage = sum * 0.25;
+        texSample = vec4((a.rgb*a.a + b.rgb*b.a + c.rgb*c.a + d.rgb*d.a) / max(sum, 1e-5), coverage);
+    } else
+#endif
+    {
+        texSample = textureGrad(gtexture, texcoord, dx, dy);
+    }
     if (texSample.a < 0.1) {
         discard;
     }
@@ -60,6 +81,7 @@ void main() {
 
     outShadowColor0 = vec4(rgb, isOpaque ? 1.0 : clamp(alpha, 0.16, 0.90));
     // Preserve depth, albedo and solidity for ordinary shadows and diffuse GI.
-    float reflectable = entityId == ENTITY_PLAYER ? 0.0 : 1.0;
+    // Reserve values below 0.5 for player rejection in the reflection pass.
+    float reflectable = entityId == ENTITY_PLAYER ? 0.0 : 0.5 + 0.5 * coverage;
     outShadowColor1 = vec4(encodeNormal(worldN), isOpaque ? 1.0 : 0.25, reflectable);
 }

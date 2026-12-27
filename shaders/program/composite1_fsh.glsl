@@ -241,7 +241,9 @@ void applyUnifiedVolumetricFog(
     float invFogSteps = 1.0 / float(fogSteps);
 
     // Precompute affine shadow-clip ray ONCE outside the loop (eliminates 2 mat4*vec4 per step!)
-    vec3 shadowClipOrigin = (shadowProjection * (shadowModelView * vec4(0.0, 0.0, 0.0, 1.0))).xyz;
+    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                       float(shadowMapResolution));
+    vec3 shadowClipOrigin = (shadowProjection * shadowView[3]).xyz;
     vec3 shadowClipDir    = mat3(shadowProjection) * (mat3(shadowModelView) * rayDirWorld);
 
     float cosTheta = dot(rayDirWorld, atm.lightDir);
@@ -404,7 +406,9 @@ vec3 computeVolumetricLight(
     float phase = dualPhaseHG(cosTheta, 0.74, 0.18, 0.28);
 
     // Precompute affine shadow-clip ray ONCE outside the loop
-    vec3 shadowClipOrigin = (shadowProjection * (shadowModelView * vec4(0.0, 0.0, 0.0, 1.0))).xyz;
+    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                       float(shadowMapResolution));
+    vec3 shadowClipOrigin = (shadowProjection * shadowView[3]).xyz;
     vec3 shadowClipDir    = mat3(shadowProjection) * (mat3(shadowModelView) * rayDirWorld);
 
     float eyeSky = float(eyeBrightnessSmooth.y) / 240.0;

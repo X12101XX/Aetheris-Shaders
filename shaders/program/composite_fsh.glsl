@@ -11,6 +11,7 @@
 #include "/lib/atmosphere/clouds.glsl"
 #include "/lib/lighting/pbr.glsl"
 #include "/lib/lighting/shadows.glsl"
+#include "/lib/lighting/shadow_history.glsl"
 #include "/lib/water/water.glsl"
 #include "/lib/lighting/raytrace.glsl"
 
@@ -49,22 +50,31 @@ uniform int isEyeInWater;
 in vec2 texcoord;
 
 layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec2 outShadowHistory;
 
 void main() {
+    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                       float(shadowMapResolution));
+    mat4 shadowInv = stableShadowInverse(shadowModelView, shadowView, shadowModelViewInverse);
     vec4 background = texture(colortex0, texcoord);
     vec3 bgColor = background.rgb;
     vec4 transData = texture(colortex7, texcoord);
 
-    // No translucent geometry at this pixel -> pass straight through
-    if (transData.a < 0.5) {
+    outShadowHistory = vec2(0.0);
+    if (transData.a < 0.5 && background.a <= 1.0) {
         outColor = background;
         return;
     }
-
     float frontDepth = texture(depthtex0, texcoord).r;
-    float backDepth  = texture(depthtex1, texcoord).r;
-    // Never composite translucent world geometry over first-person hand!
-    if (isHandDepth(frontDepth) || frontDepth >= backDepth - 1e-6) {
+    float backDepth = texture(depthtex1, texcoord).r;
+    // Save only the visible receiver. The sky, hand and near field do not
+    // need history. Restore the player mask before fog and TAA.
+    if (transData.a < 0.5 || isHandDepth(frontDepth) || frontDepth >= backDepth - 1e-6) {
+        if (background.a >= 2.0 && backDepth < 1.0 && !isHandDepth(frontDepth)) {
+            float viewZ = screenToView(vec3(texcoord, backDepth), gbufferProjectionInverse).z;
+            outShadowHistory = vec2(background.a - 2.0, -viewZ);
+        }
+        background.a = min(background.a, 1.0);
         outColor = background;
         return;
     }
@@ -121,7 +131,13 @@ void main() {
     float playerOcclusion = 0.0;
     if (directVis > 0.0) {
         shadowVis = sampleTranslucentShadow(shadowtex1, shadowcolor1, frontFeet, worldGeoN,
-                                            shadowModelView, shadowProjection, playerOcclusion);
+                                            shadowView, shadowProjection, playerOcclusion);
+    }
+    float historyWeight = distantShadowWeight(frontFeet, shadowView, shadowProjection);
+    if (historyWeight > 0.0 && directVis > 0.0) {
+        shadowVis = resolveObjectShadow(shadowVis, frontFeet, cameraPosition - previousCameraPosition,
+                                        -1.0, historyWeight, frameCounter);
+        outShadowHistory = vec2(shadowVis, frontView.z);
     }
     float playerVis = 1.0 - playerOcclusion;
 
@@ -217,7 +233,7 @@ void main() {
                 worldRT = traceWorldShadowReflection(
                     shadowtex1, shadowcolor0, shadowcolor1,
                     frontFeet, wGeoN, worldRefl, atm,
-                    shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, viewDist
+                    shadowView, shadowProjection, shadowProjectionInverse, shadowInv, viewDist
                 );
 #endif
                 vec3 skyRefl = vec3(0.0);
@@ -366,7 +382,7 @@ void main() {
         worldRT = traceWorldShadowReflection(
             shadowtex1, shadowcolor0, shadowcolor1,
             frontFeet, wGeoN, worldRefl, atm,
-            shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, viewDist
+            shadowView, shadowProjection, shadowProjectionInverse, shadowInv, viewDist
         );
 #endif
         vec3 skyRefl = vec3(0.0);

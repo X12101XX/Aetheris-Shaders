@@ -137,7 +137,7 @@ void main() {
         float dist = max(-viewPos.z, 0.25);
         float slopeOff = mix(1.5, 0.8, saturate(ndl));
         vec3 contactOrigin = viewPos + viewGeoN * clamp(dist * 0.012 * slopeOff, 0.028, 0.09);
-        contact = computeContactShadow(depthtex0, contactOrigin, viewLightDir, gbufferProjection, gbufferProjectionInverse, jitterUV, dither);
+        contact = computeContactShadow(depthtex0, contactOrigin, viewLightDir, gbufferProjection, gbufferProjectionInverse, jitterUV);
     }
 #endif
 
