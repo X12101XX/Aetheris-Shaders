@@ -1,14 +1,21 @@
 // ==============================================================================
 // Aetheris Shaders — Lit Particles Forward HDR FSH
+// Uses 3D Voxel Colored Probe (no hardcoded warm-yellow blocklight!)
 // ==============================================================================
 
 #include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
 #include "/lib/util/space.glsl"
 #include "/lib/atmosphere/sky.glsl"
+#include "/lib/lighting/voxel.glsl"
 
 uniform sampler2D gtexture;
+uniform sampler3D voxelEmitTex;
+uniform sampler3D voxelIrradATex;
+uniform sampler3D voxelIrradBTex;
+
 uniform mat4 gbufferModelViewInverse;
+uniform vec3 cameraPosition;
 uniform vec3 sunPosition;
 uniform vec3 moonPosition;
 uniform vec3 shadowLightPosition;
@@ -16,10 +23,12 @@ uniform vec3 fogColor;
 uniform float rainStrength;
 uniform float thunderStrength;
 uniform float alphaTestRef;
+uniform int frameCounter;
 
 in vec2 texcoord;
 in vec2 lmcoord;
 in vec4 glcolor;
+in vec3 feetPosOut;
 
 layout(location = 0) out vec4 outColor;
 
@@ -40,34 +49,31 @@ void main() {
     atm = applyNetherBiomeMood(atm, fogColor);
 
     vec3 albedo = srgbToLinear(tex.rgb);
-    float blockLight = safePow(lmcoord.x, 2.0);
     float lum = luminance(tex.rgb);
     float maxC = maxOf(tex.rgb);
     float sat = (maxC - minOf(tex.rgb)) / max(maxC, 1e-4);
 
+    vec3 voxelProbe = ((frameCounter & 1) == 0)
+        ? sampleVoxelColoredProbe(voxelEmitTex, voxelIrradATex, feetPosOut, cameraPosition)
+        : sampleVoxelColoredProbe(voxelEmitTex, voxelIrradBTex, feetPosOut, cameraPosition);
+
 #ifdef DIMENSION_END
-    vec3 torchCol = mix(vec3(1.0, 0.90, 0.80), vec3(0.96, 0.74, 0.58), clamp(BLOCKLIGHT_WARMTH * 0.50, 0.0, 1.0)) * 2.7;
-    // End has lmcoord.y == 0 everywhere; drive lit particles directly from End atmosphere
     vec3 lighting = (atm.ambientSky * 0.95 + atm.directColor * 0.48) * INV_PI
-                  + torchCol * blockLight
-                  + vec3(0.03) * float(END_BRIGHTNESS);
+                  + voxelProbe * 0.90
+                  + vec3(0.020) * float(END_BRIGHTNESS);
 #elif defined(DIMENSION_NETHER)
-    vec3 warmTorch = mix(vec3(1.0, 0.72, 0.42), vec3(1.0, 0.54, 0.20), clamp(BLOCKLIGHT_WARMTH * 0.65, 0.0, 1.0));
-    vec3 torchCol = mix(warmTorch, vec3(0.58, 0.88, 1.12), atm.netherSoulWeight * 0.16) * 2.7;
-    // Keep dark smoke & basalt ash particles crisp atmospheric silver-ash (never muddy brown!)
     float isDarkSmoke = (1.0 - smoothstep(0.10, 0.30, sat)) * (1.0 - smoothstep(0.16, 0.46, lum));
-    albedo = mix(albedo, max(albedo, vec3(0.11, 0.11, 0.13)), isDarkSmoke * 0.78);
-    vec3 netherAmb = mix(atm.ambientGround, atm.ambientSky, 0.55) + atm.netherKeyCol * 0.28;
-    vec3 ashAmb = mix(netherAmb, vec3(luminance(netherAmb)) * vec3(0.92, 0.96, 1.06), isDarkSmoke * 0.68);
-    vec3 lighting = ashAmb * (INV_PI * 1.05)
-                  + torchCol * blockLight
-                  + vec3(0.020) * float(NETHER_BRIGHTNESS);
+    albedo = mix(albedo, max(albedo, vec3(0.09, 0.09, 0.11)), isDarkSmoke * 0.72);
+    vec3 netherAmb = mix(atm.ambientGround, atm.ambientSky, 0.55) + atm.netherKeyCol * 0.22;
+    vec3 ashAmb = mix(netherAmb, vec3(luminance(netherAmb)) * vec3(0.92, 0.96, 1.06), isDarkSmoke * 0.65);
+    vec3 lighting = ashAmb * (INV_PI * 0.88)
+                  + voxelProbe * 0.95
+                  + vec3(0.006) * float(NETHER_BRIGHTNESS);
 #else
     float skyLight = safePow(lmcoord.y, 1.32);
-    vec3 torchCol = mix(vec3(1.0, 0.72, 0.42), vec3(1.0, 0.54, 0.20), clamp(BLOCKLIGHT_WARMTH * 0.65, 0.0, 1.0)) * 2.7;
     vec3 lighting = (atm.ambientSky * 0.98 + atm.directColor * 0.38) * (skyLight * INV_PI)
-                  + torchCol * blockLight
-                  + vec3(0.020);
+                  + voxelProbe * 0.92
+                  + vec3(0.005);
 #endif
 
 #ifdef FIRE_EFFECTS

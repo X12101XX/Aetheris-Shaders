@@ -1,17 +1,19 @@
 // ==============================================================================
 // Aetheris Shaders — Final Post-Processing Pass FSH
-// Distance-Aware AMD CAS Sharpening + Multi-Scale HDR Bloom
-// + Jitter-Compensated 25-Tap Smooth Solar Lens Flare + AgX/ACES Tone Mapping
+// Distance-Aware AMD CAS Sharpening + Histogram Auto-Exposure
+// + Exposed Multi-Scale HDR Bloom + Jitter-Compensated Solar Lens Flare
+// + High-Expression Cinematic Tone Mapping (AgX-HC / Cinema ACES / Filmic)
 // ==============================================================================
 
 #include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
 #include "/lib/util/space.glsl"
 #include "/lib/atmosphere/sky.glsl"
+#include "/lib/post/exposure.glsl"
 #include "/lib/post/tonemap.glsl"
 
 uniform sampler2D colortex0; // TAA-resolved HDR scene
-uniform sampler2D colortex6; // Multi-scale silky HDR bloom
+uniform sampler2D colortex6; // Exposed multi-scale HDR bloom
 uniform sampler2D depthtex0;
 
 uniform mat4 gbufferProjection;
@@ -34,9 +36,6 @@ vec3 sanitizeFinalHDR(vec3 c) {
     return (any(isnan(c)) || any(isinf(c))) ? vec3(0.0) : max(c, vec3(0.0));
 }
 
-// ------------------------------------------------------------------------------
-// AMD FidelityFX Contrast Adaptive Sharpening (CAS) in perceptual HDR space
-// ------------------------------------------------------------------------------
 vec3 applyCAS(sampler2D tex, vec2 uv, vec2 texel, float sharpness) {
     vec3 c = sanitizeFinalHDR(texture(tex, uv).rgb);
     if (sharpness <= 0.001) return c;
@@ -78,11 +77,6 @@ vec3 applyCAS(sampler2D tex, vec2 uv, vec2 texel, float sharpness) {
     return mix(c, sharpHDR, contrastGuard);
 }
 
-// ------------------------------------------------------------------------------
-// Flicker-Free Cinematic Solar Halo & Anamorphic Lens Flare (Overworld Only)
-// Uses 25-tap Gaussian Vogel disk + TAA sub-pixel jitter compensation on depthtex0
-// so grazing block edges and tree canopies glide smoothly without any strobing!
-// ------------------------------------------------------------------------------
 vec3 computeLensFlare(vec2 uv, vec2 res, AtmosphereParams atm) {
 #ifdef LENS_FLARE
 #ifdef DIMENSION_NETHER
@@ -102,14 +96,11 @@ vec3 computeLensFlare(vec2 uv, vec2 res, AtmosphereParams atm) {
     vec2 texel = 1.0 / res;
     float resScale = res.y / 1080.0;
 
-    // Compensate for TAA sub-pixel jitter baked into depthtex0 so taps stay locked to exact world edges!
     vec2 depthSunUV = sunUV;
 #ifdef TAA_ENABLED
     depthSunUV += halton23(frameCounter) * texel;
 #endif
 
-    // 25-tap static Gaussian-weighted Vogel disk across the true solar angular radius (~22px @ 1080p)
-    // Eliminates the binary 5-tap edge flickering when the sun peeks behind leaves or blocks.
     const int OCC_TAPS = 25;
     float diskRadiusPx = 22.0 * resScale;
     float visSum = 0.0;
@@ -121,7 +112,6 @@ vec3 computeLensFlare(vec2 uv, vec2 res, AtmosphereParams atm) {
         vec2 cuv = depthSunUV + off * diskRadiusPx * texel;
         if (cuv.x > 0.002 && cuv.x < 0.998 && cuv.y > 0.002 && cuv.y < 0.998) {
             float d = texture(depthtex0, cuv).r;
-            // Smooth depth transition avoids hard cliff right at far plane
             float skyOpen = smoothstep(0.9990, 0.9998, d);
             visSum += skyOpen * w;
             weightSum += w;
@@ -129,7 +119,6 @@ vec3 computeLensFlare(vec2 uv, vec2 res, AtmosphereParams atm) {
     }
     if (weightSum <= 0.001) return vec3(0.0);
     float rawVis = visSum / weightSum;
-    // Soft S-curve rolloff so partial grazing behind foliage glides like silk
     float vis = safePow(smoothstep(0.06, 0.94, rawVis), 1.35);
     if (vis <= 0.005) return vec3(0.0);
 
@@ -167,8 +156,6 @@ void main() {
     bool isHand = isHandDepth(centerDepth);
     bool isSky  = centerDepth >= 0.9999;
 
-    // Attenuate CAS sharpening gently on distant terrain (when viewing ground from high in the sky)
-    // so close/mid textures stay razor-crisp while far landscapes never shimmer!
     float effSharpness = CAS_SHARPENING;
     if (!isHand && !isSky) {
         vec3 vp = screenToView(vec3(texcoord, centerDepth), gbufferProjectionInverse);
@@ -178,7 +165,7 @@ void main() {
         effSharpness *= 0.25;
     }
 
-    // 1. Fetch HDR Scene with Distance-Aware Contrast Adaptive Sharpening
+    // 1. Fetch Raw HDR Scene with Distance-Aware CAS Sharpening
     vec3 hdrColor = applyCAS(colortex0, texcoord, texel, effSharpness);
 
 #ifdef CINEMATIC_HALATION
@@ -208,47 +195,51 @@ void main() {
         hdrColor = vec3(0.0);
     }
 
-    // 2. Add Lush 3-Scale Cinema HDR Bloom, Film Halation & Anamorphic Shimmer
-#ifdef BLOOM_ENABLED
-    vec3 bloom = max(texture(colortex6, texcoord).rgb, vec3(0.0));
-    if (!any(isnan(bloom)) && !any(isinf(bloom))) {
-        float handBloomMask = isHand ? mix(0.08, 0.48, smoothstep(0.8, 3.0, maxOf(hdrColor))) : 1.0;
-        hdrColor += bloom * (0.16 * BLOOM_STRENGTH * handBloomMask);
-    }
-#endif
-
-    // 3. Add Flicker-Free Cinematic Solar Halo & Lens Flare (Overworld only)
-#ifdef LENS_FLARE
-#ifndef DIMENSION_NETHER
-#ifndef DIMENSION_END
-    vec3 sunDir  = viewDirToWorld(safeNormalize(sunPosition), gbufferModelViewInverse);
-    vec3 moonDir = viewDirToWorld(safeNormalize(moonPosition), gbufferModelViewInverse);
-    AtmosphereParams atm = computeAtmosphereParams(sunDir, moonDir, rainStrength, thunderStrength);
-    hdrColor += computeLensFlare(texcoord, res, atm);
-#endif
-#endif
-#endif
-
-    // 4. Dimension-Aware Exposure Balance + Filmic Tone Mapping
+    // 2. Apply Histogram Auto-Exposure + User Exposure Bias + Dimension Balance
     float dimExposure = 1.0;
 #ifdef DIMENSION_NETHER
     dimExposure = 0.96;
 #elif defined(DIMENSION_END)
     dimExposure = 1.00;
 #endif
-    vec3 color = applyToneMap(hdrColor * dimExposure);
+    float effExposure = getAutoExposureMultiplier(1.0) * float(EXPOSURE) * dimExposure;
+    vec3 exposedHDR = hdrColor * effExposure;
 
-    // 5. Natural Vibrance & Color Polish
+    // 3. Add Exposed 3-Scale Cinema HDR Bloom, Film Halation & Anamorphic Shimmer
+#ifdef BLOOM_ENABLED
+    vec3 bloom = max(texture(colortex6, texcoord).rgb, vec3(0.0));
+    if (!any(isnan(bloom)) && !any(isinf(bloom))) {
+        float handBloomMask = isHand ? mix(0.08, 0.48, smoothstep(0.8, 3.0, maxOf(exposedHDR))) : 1.0;
+        exposedHDR += bloom * (0.16 * BLOOM_STRENGTH * handBloomMask);
+    }
+#endif
+
+    // 4. Add Flicker-Free Cinematic Solar Halo & Lens Flare (Overworld only)
+#ifdef LENS_FLARE
+#ifndef DIMENSION_NETHER
+#ifndef DIMENSION_END
+    vec3 sunDir  = viewDirToWorld(safeNormalize(sunPosition), gbufferModelViewInverse);
+    vec3 moonDir = viewDirToWorld(safeNormalize(moonPosition), gbufferModelViewInverse);
+    AtmosphereParams atm = computeAtmosphereParams(sunDir, moonDir, rainStrength, thunderStrength);
+    exposedHDR += computeLensFlare(texcoord, res, atm);
+#endif
+#endif
+#endif
+
+    // 5. High-Expression Cinematic Tone Mapping (AgX-HC / Cinema ACES / Hable / PBR Neutral)
+    vec3 color = applyToneMapExposed(exposedHDR);
+
+    // 6. Natural Vibrance & Color Polish
     color = applyVibrance(color, VIBRANCE);
 
-    // 6. Subtle Filmic Vignette
+    // 7. Subtle Filmic Vignette
     if (VIGNETTE_STRENGTH > 0.001) {
         vec2 centered = texcoord * 2.0 - 1.0;
         float vig = 1.0 - dot(centered, centered) * (0.28 * VIGNETTE_STRENGTH);
         color *= saturate(vig);
     }
 
-    // 7. Linear -> sRGB + Triangular-PDF Dithering (zero banding!)
+    // 8. Linear -> sRGB + Triangular-PDF Dithering (zero banding!)
     vec3 srgb = linearToSrgb(color);
     srgb = applyDither(srgb, gl_FragCoord.xy, frameCounter);
 

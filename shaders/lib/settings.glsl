@@ -10,6 +10,7 @@
 // ------------------------------------------------------------------------------
 const int   shadowMapResolution     = 2048;  // [1024 2048 3072 4096]
 const float shadowDistance          = 160.0; // [96.0 128.0 160.0 192.0 256.0]
+const float voxelDistance           = 64.0;
 const float sunPathRotation         = -35.0; // [-50.0 -40.0 -35.0 -25.0 -15.0 0.0 15.0 25.0 35.0]
 const float shadowIntervalSize      = 2.0;
 const float shadowDistanceRenderMul = 1.0;
@@ -22,28 +23,32 @@ const float eyeBrightnessHalflife   = 6.0;
 const float centerDepthHalflife     = 1.0;
 
 // ------------------------------------------------------------------------------
-// Lighting, Shadows & Ray-Traced GI
+// Lighting, Shadows & Pure 3D Voxel Ray-Traced Colored Lighting
 // ------------------------------------------------------------------------------
-#define SHADOW_QUALITY 2         // [0 1 2 3]
+#define SHADOW_QUALITY 2             // [0 1 2 3]
 #define COLORED_SHADOWS
 #define CONTACT_SHADOWS
 #define GTAO_ENABLED
-#define GTAO_STRENGTH 1.0        // [0.5 0.75 1.0 1.25 1.5]
+#define GTAO_STRENGTH 1.0            // [0.5 0.75 1.0 1.25 1.5]
 #define RT_GI
-#define RT_GI_STRENGTH 1.0       // [0.4 0.7 1.0 1.35 1.75]
+#define RT_GI_STRENGTH 1.0           // [0.4 0.7 1.0 1.35 1.75]
+#define RT_SAMPLES 16                // [8 12 16 24 32]
+#define RT_MAX_STEPS 48              // [24 36 48 64]
+#define RT_NEE_SAMPLES 6             // [2 4 6 8]
+#define RT_BOUNCE_STRENGTH 1.15      // [0.5 0.85 1.15 1.45 1.8]
+#define RT_COLORED_LIGHT_STRENGTH 1.25 // [0.6 0.9 1.25 1.55 1.9]
 #define SUBSURFACE_SCATTERING
 #define HANDHELD_LIGHT
-#define EMISSIVE_INTENSITY 1.25  // [0.75 1.0 1.25 1.5 2.0]
-#define BLOCKLIGHT_WARMTH 1.0    // [0.6 0.8 1.0 1.2]
+#define EMISSIVE_INTENSITY 1.25      // [0.75 1.0 1.25 1.5 2.0]
 #define FIRE_EFFECTS
 #define LIGHTNING_EFFECTS
-#define END_BRIGHTNESS 1.0       // [0.6 0.8 1.0 1.25 1.5 1.8]
+#define END_BRIGHTNESS 1.0           // [0.6 0.8 1.0 1.25 1.5 1.8]
 
 // ------------------------------------------------------------------------------
 // Nether Fantasy Dimension
 // ------------------------------------------------------------------------------
-#define NETHER_BRIGHTNESS 1.0    // [0.6 0.8 1.0 1.25 1.5 1.8]
-#define NETHER_FOG_DENSITY 1.0   // [0.0 0.25 0.5 0.75 1.0 1.35 1.75]
+#define NETHER_BRIGHTNESS 1.0        // [0.6 0.8 1.0 1.25 1.5 1.8]
+#define NETHER_FOG_DENSITY 1.0       // [0.0 0.25 0.5 0.75 1.0 1.35 1.75]
 #define NETHER_VOLUMETRIC_MIST
 #define NETHER_BIOME_ATMOSPHERE
 #define NETHER_BIOLUMINESCENCE
@@ -53,14 +58,14 @@ const float centerDepthHalflife     = 1.0;
 // ------------------------------------------------------------------------------
 #define VOLUMETRIC_CLOUDS
 #define PLANAR_CLOUDS
-#define CLOUD_QUALITY 2          // [1 2 3]
-#define CLOUD_COVERAGE 0.52      // [0.25 0.40 0.52 0.65 0.80]
-#define CLOUD_ALTITUDE 220.0     // [140.0 180.0 220.0 280.0 360.0]
+#define CLOUD_QUALITY 2              // [1 2 3]
+#define CLOUD_COVERAGE 0.52          // [0.25 0.40 0.52 0.65 0.80]
+#define CLOUD_ALTITUDE 220.0         // [140.0 180.0 220.0 280.0 360.0]
 #define VOLUMETRIC_LIGHT
-#define VL_SAMPLES 12            // [6 8 12 16 20 24]
-#define VL_STRENGTH 1.0          // [0.4 0.7 1.0 1.4 1.8]
+#define VL_SAMPLES 12                // [6 8 12 16 20 24]
+#define VL_STRENGTH 1.0              // [0.4 0.7 1.0 1.4 1.8]
 #define VOLUMETRIC_FOG
-#define FOG_DENSITY 1.0          // [0.0 0.5 0.75 1.0 1.5 2.0]
+#define FOG_DENSITY 1.0              // [0.0 0.5 0.75 1.0 1.5 2.0]
 #define NIGHT_STARS
 #define NIGHT_AURORA
 #define END_BLACKHOLE
@@ -68,45 +73,52 @@ const float centerDepthHalflife     = 1.0;
 // ------------------------------------------------------------------------------
 // Water & Hybrid Ray-Traced Reflections
 // ------------------------------------------------------------------------------
-#define WATER_STYLE 0            // [0 1 2]
+#define WATER_STYLE 0                // [0 1 2]
 #define BIOME_WATER
 #define WATER_WAVES
-#define WATER_WAVE_HEIGHT 1.0    // [0.4 0.7 1.0 1.4 1.8]
+#define WATER_WAVE_HEIGHT 1.0        // [0.4 0.7 1.0 1.4 1.8]
 #define WATER_CAUSTICS
 #define CHROMATIC_CAUSTICS
 #define WATER_REFRACTION
 #define WATER_FOAM
 #define RT_REFLECTIONS
 #define SSR_REFLECTIONS
-#define SSR_QUALITY 2            // [1 2 3]
-#define PUDDLE_MODE 1            // [0 1 2]
-#define PUDDLE_COVERAGE 1.25     // [0.6 0.9 1.25 1.6 2.0]
+#define SSR_QUALITY 2                // [1 2 3]
+#define PUDDLE_MODE 1                // [0 1 2]
+#define PUDDLE_COVERAGE 1.25         // [0.6 0.9 1.25 1.6 2.0]
 
 // ------------------------------------------------------------------------------
 // World & Materials
 // ------------------------------------------------------------------------------
 #define WAVING_PLANTS
 #define WAVING_LEAVES
-#define WIND_STRENGTH 1.0        // [0.5 0.75 1.0 1.4 1.8]
+#define WIND_STRENGTH 1.0            // [0.5 0.75 1.0 1.4 1.8]
 #define AUTO_PBR
 #define LABPBR_SUPPORT
 #define PROCEDURAL_NORMALS
-#define BUMP_STRENGTH 0.45       // [0.0 0.25 0.45 0.7 1.0]
+#define BUMP_STRENGTH 0.45           // [0.0 0.25 0.45 0.7 1.0]
 #define GLOWING_ORES
 
 // ------------------------------------------------------------------------------
-// Post-Processing & Color Grading
+// Post-Processing, Cinematic Contrast & Histogram Auto-Exposure
 // ------------------------------------------------------------------------------
 #define TAA_ENABLED
-#define CAS_SHARPENING 0.45      // [0.0 0.25 0.45 0.65 0.85]
+#define CAS_SHARPENING 0.45          // [0.0 0.25 0.45 0.65 0.85]
 #define BLOOM_ENABLED
-#define BLOOM_STRENGTH 1.0       // [0.3 0.6 1.0 1.4 1.8]
+#define BLOOM_STRENGTH 1.0           // [0.3 0.6 1.0 1.4 1.8]
 #define CINEMATIC_HALATION
 #define HEAT_DISTORTION
-#define TONEMAP_OPERATOR 0       // [0 1 2 3]
-#define EXPOSURE 0.95            // [0.7 0.85 0.95 1.0 1.05 1.15 1.3 1.5]
-#define VIBRANCE 1.12            // [0.85 1.0 1.12 1.25 1.4]
-#define VIGNETTE_STRENGTH 0.28   // [0.0 0.15 0.28 0.45 0.65]
+#define TONEMAP_OPERATOR 0           // [0 1 2 3]
+#define CONTRAST_STRENGTH 1.24       // [0.95 1.10 1.24 1.38 1.52]
+#define HIGHLIGHT_ROLLOFF 1.0        // [0.65 0.85 1.0 1.25 1.5]
+#define SHADOW_DEPTH 1.18            // [0.85 1.0 1.18 1.32 1.48]
+#define AUTO_EXPOSURE
+#define AUTO_EXP_HIGH_PERCENTILE 0.88 // [0.75 0.82 0.88 0.92 0.96]
+#define AUTO_EXP_OVEREXPOSE_AREA 0.15 // [0.08 0.12 0.15 0.22 0.30]
+#define AUTO_EXP_SPEED 1.0           // [0.5 0.75 1.0 1.5 2.5]
+#define EXPOSURE 1.0                 // [0.7 0.85 0.95 1.0 1.05 1.15 1.3 1.5]
+#define VIBRANCE 1.12                // [0.85 1.0 1.12 1.25 1.4]
+#define VIGNETTE_STRENGTH 0.28       // [0.0 0.15 0.28 0.45 0.65]
 #define LENS_FLARE
 
 // ------------------------------------------------------------------------------

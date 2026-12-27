@@ -560,14 +560,14 @@ void applyNetherVolumetricAtmosphere(
         float baseDens   = baseExtinct * (0.72 + 0.38 * lavaBand + 0.16 * ceilingBand) * roofThin;
         float stepDens   = baseDens + ribbonDens;
 
-        // Multi-layered painterly fantasy scatter tint
-        vec3 stepCol = mix(atm.netherMistCol, horizonFogCol, 0.42);
+        // Multi-layered painterly fantasy scatter tint (deepened for high-contrast volcanic silhouettes)
+        vec3 stepCol = mix(atm.netherMistCol, horizonFogCol, 0.38) * 0.72;
         // Warm molten golden-amber vapor hovering above the lava sea
-        stepCol += atm.netherLavaGlow * (0.20 * lavaBand * lavaWarmScale * (0.65 + 0.70 * wisp));
+        stepCol += atm.netherLavaGlow * (0.16 * lavaBand * lavaWarmScale * (0.65 + 0.70 * wisp));
         // Soft directional cavern glow gives silhouettes depth
-        stepCol += atm.netherKeyCol * (keyPhase * 0.13 * (0.45 + 0.55 * wisp) * (1.0 - aboveRoof * 0.5));
+        stepCol += atm.netherKeyCol * (keyPhase * 0.10 * (0.45 + 0.55 * wisp) * (1.0 - aboveRoof * 0.5));
         // Subtle darker plum/indigo canopy depth near ceiling
-        stepCol = mix(stepCol, atm.skyZenith * 1.15, ceilingBand * 0.38);
+        stepCol = mix(stepCol, atm.skyZenith * 0.95, ceilingBand * 0.42);
 
 #ifdef NETHER_BIOLUMINESCENCE
         // Glowing fantasy mist crests (aqua-violet wisps in Warped, rose-gold in Crimson, spectral cyan in Soul)

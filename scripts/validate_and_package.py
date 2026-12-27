@@ -36,6 +36,9 @@ PROFILES = {
         "CONTACT_SHADOWS": False,
         "GTAO_ENABLED": False,
         "RT_GI": False,
+        "RT_SAMPLES": 8,
+        "RT_MAX_STEPS": 24,
+        "RT_NEE_SAMPLES": 2,
         "VOLUMETRIC_CLOUDS": False,
         "PLANAR_CLOUDS": True,
         "VOLUMETRIC_LIGHT": False,
@@ -55,6 +58,9 @@ PROFILES = {
     "MEDIUM": {
         "SHADOW_QUALITY": 1,
         "CONTACT_SHADOWS": False,
+        "RT_SAMPLES": 12,
+        "RT_MAX_STEPS": 36,
+        "RT_NEE_SAMPLES": 4,
         "CLOUD_QUALITY": 1,
         "VL_SAMPLES": 8,
         "SSR_QUALITY": 1,
@@ -63,6 +69,9 @@ PROFILES = {
     },
     "ULTRA": {
         "SHADOW_QUALITY": 3,
+        "RT_SAMPLES": 24,
+        "RT_MAX_STEPS": 64,
+        "RT_NEE_SAMPLES": 8,
         "CLOUD_QUALITY": 3,
         "SSR_QUALITY": 3,
         "VL_SAMPLES": 20,
@@ -136,6 +145,7 @@ PROFILES = {
         "BLOOM_ENABLED": False,
         "CINEMATIC_HALATION": False,
         "LENS_FLARE": False,
+        "AUTO_EXPOSURE": False,
         "TONEMAP_OPERATOR": 2,
     },
 }
@@ -238,7 +248,7 @@ def run_static_audits() -> list:
     for dp, _, fns in os.walk(SHADERS_ROOT):
         fset = set(fns)
         for fn in sorted(fns):
-            if not fn.endswith((".vsh", ".fsh", ".glsl")):
+            if not fn.endswith((".vsh", ".fsh", ".csh", ".glsl")):
                 continue
             full = os.path.join(dp, fn)
             rel = os.path.relpath(full, SHADERS_ROOT)
@@ -246,13 +256,14 @@ def run_static_audits() -> list:
             with open(full, "r", encoding="utf-8") as f:
                 raw = f.read()
 
-            if fn.endswith((".vsh", ".fsh")) and not rel_posix.startswith("program/"):
+            if fn.endswith((".vsh", ".fsh", ".csh")) and not rel_posix.startswith("program/"):
                 first = next((l.strip() for l in raw.splitlines() if l.strip()), "")
-                if first != "#version 330 compatibility":
+                if first not in ("#version 330 compatibility", "#version 430 compatibility"):
                     errors.append(f"{rel_posix}: bad #version {first!r}")
-                mate = fn[:-4] + (".fsh" if fn.endswith(".vsh") else ".vsh")
-                if mate not in fset:
-                    errors.append(f"{rel_posix}: orphan shader stage missing paired '{mate}'")
+                if fn.endswith((".vsh", ".fsh")):
+                    mate = fn[:-4] + (".fsh" if fn.endswith(".vsh") else ".vsh")
+                    if mate not in fset:
+                        errors.append(f"{rel_posix}: orphan shader stage missing paired '{mate}'")
 
             clean = strip_comments(raw)
             for pat, lbl in DEPRECATED_PATTERNS:
@@ -339,8 +350,12 @@ def run_static_audits() -> list:
             f"zh-en={sorted(lkeys['zh_CN.lang'] - lkeys['en_US.lang'])}"
         )
 
-    # 3. block.properties & entity.properties duplicate & syntax check
-    for prop_file, prefix in (("block.properties", "block"), ("entity.properties", "entity")):
+    # 3. block.properties, item.properties & entity.properties duplicate & syntax check
+    for prop_file, prefix in (
+        ("block.properties", "block"),
+        ("item.properties", "item"),
+        ("entity.properties", "entity"),
+    ):
         prop_path = os.path.join(SHADERS_ROOT, prop_file)
         if not os.path.isfile(prop_path):
             continue
@@ -362,27 +377,48 @@ def run_static_audits() -> list:
                     )
                 seen[tok] = m.group(1)
 
+    # 4. Nether (world-1) explicit pipeline parity check against root shaders/
+    nether_dir = os.path.join(SHADERS_ROOT, "world-1")
+    root_stages = sorted(
+        fn for fn in os.listdir(SHADERS_ROOT)
+        if fn.endswith((".vsh", ".fsh", ".csh")) and os.path.isfile(os.path.join(SHADERS_ROOT, fn))
+    )
+    for fn in root_stages:
+        if not os.path.isfile(os.path.join(nether_dir, fn)):
+            errors.append(f"world-1/{fn}: missing explicit Nether pass matching root shaders/{fn}")
+
     return errors
 
 
 def run_glslang_links() -> int:
     pairs = []
+    computes = []
     for dp, _, fns in os.walk(SHADERS_ROOT):
         fset = set(fns)
         for fn in sorted(fns):
             if fn.endswith(".vsh") and (fn[:-4] + ".fsh") in fset:
                 pairs.append((os.path.join(dp, fn), os.path.join(dp, fn[:-4] + ".fsh")))
+            elif fn.endswith(".csh"):
+                computes.append(os.path.join(dp, fn))
 
     preprocessed_pairs = []
     for vsh, fsh in pairs:
         rel = os.path.relpath(vsh, SHADERS_ROOT)[:-4]
         preprocessed_pairs.append((rel, preprocess(vsh), preprocess(fsh)))
 
-    print(f"Linking {len(pairs)} shader pairs x {len(PROFILES)} profiles = {len(pairs) * len(PROFILES)} links...")
+    preprocessed_computes = []
+    for csh in computes:
+        rel = os.path.relpath(csh, SHADERS_ROOT)
+        preprocessed_computes.append((rel, preprocess(csh)))
+
+    print(
+        f"Linking {len(pairs)} shader pairs + {len(computes)} compute shaders "
+        f"x {len(PROFILES)} profiles = {(len(pairs) + len(computes)) * len(PROFILES)} checks..."
+    )
     fails = 0
     max_workers = min(8, os.cpu_count() or 4)
     with tempfile.TemporaryDirectory() as td:
-        def check_one(args):
+        def check_pair(args):
             pn, ov, rel, v_raw, f_raw = args
             ve = apply_overrides(v_raw, ov) if ov else v_raw
             fe = apply_overrides(f_raw, ov) if ov else f_raw
@@ -397,16 +433,37 @@ def run_glslang_links() -> int:
             failed = proc.returncode != 0 or "WARNING:" in out_txt or "ERROR:" in out_txt
             return pn, rel, failed, out_txt
 
+        def check_comp(args):
+            pn, ov, rel, c_raw = args
+            ce = apply_overrides(c_raw, ov) if ov else c_raw
+            sn = f"{pn}__{rel.replace(os.sep, '__')}"
+            cp = os.path.join(td, sn + ".comp")
+            with open(cp, "w", encoding="utf-8", newline="\n") as out:
+                out.write(ce)
+            proc = subprocess.run(["glslangValidator", cp], capture_output=True, text=True)
+            out_txt = (proc.stdout + "\n" + proc.stderr).strip()
+            failed = proc.returncode != 0 or "WARNING:" in out_txt or "ERROR:" in out_txt
+            return pn, rel, failed, out_txt
+
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             for pn, ov in PROFILES.items():
-                tasks = [(pn, ov, rel, vr, fr) for rel, vr, fr in preprocessed_pairs]
+                pair_tasks = [(pn, ov, rel, vr, fr) for rel, vr, fr in preprocessed_pairs]
+                comp_tasks = [(pn, ov, rel, cr) for rel, cr in preprocessed_computes]
                 pf = 0
-                for _, rel, failed, out_txt in pool.map(check_one, tasks):
+                for _, rel, failed, out_txt in pool.map(check_pair, pair_tasks):
                     if failed:
                         print(f"[FAIL] [{pn}] {rel}\n{out_txt}")
                         fails += 1
                         pf += 1
-                print(f"  {pn:16s}: {'PASS' if pf == 0 else f'{pf} FAILED'} ({len(pairs)} programs)")
+                for _, rel, failed, out_txt in pool.map(check_comp, comp_tasks):
+                    if failed:
+                        print(f"[FAIL] [{pn}] {rel}\n{out_txt}")
+                        fails += 1
+                        pf += 1
+                print(
+                    f"  {pn:16s}: {'PASS' if pf == 0 else f'{pf} FAILED'} "
+                    f"({len(pairs)} programs + {len(computes)} compute)"
+                )
     print(f"TOTAL LINK FAILURES: {fails}")
     return fails
 

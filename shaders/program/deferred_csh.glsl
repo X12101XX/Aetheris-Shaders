@@ -1,0 +1,54 @@
+// ==============================================================================
+// Aetheris Shaders — Deferred Compute Pass 0: 32^3 Macro-Emitter Light Grid
+// Aggregates each 4x4x4 voxel block cell into MacroEmitterBuffer (binding = 1)
+// with zero atomics for fast, unbiased RIS Next-Event Estimation!
+// ==============================================================================
+
+#define VOXEL_USE_MACRO_SSBO
+#include "/lib/settings.glsl"
+#include "/lib/util/math.glsl"
+#include "/lib/lighting/voxel.glsl"
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+const ivec3 workGroups = ivec3(8, 8, 8);
+
+uniform sampler3D voxelEmitTex;
+
+void main() {
+    ivec3 mc = ivec3(gl_GlobalInvocationID.xyz);
+    if (any(greaterThanEqual(mc, MACRO_SIZE))) return;
+
+    ivec3 baseVC = mc * 4;
+    vec3  fluxSum = vec3(0.0);
+    vec3  posSum  = vec3(0.0);
+    float wSum    = 0.0;
+    float count   = 0.0;
+
+    for (int z = 0; z < 4; z++) {
+        for (int y = 0; y < 4; y++) {
+            for (int x = 0; x < 4; x++) {
+                ivec3 vc = baseVC + ivec3(x, y, z);
+                vec4 em = texelFetch(voxelEmitTex, vc, 0);
+                if (em.a <= 0.005) continue;
+
+                float areaWeight = max(em.a * em.a, 0.08);
+                float lumW = max(luminance(em.rgb), 0.05) * areaWeight;
+                vec3 voxelCenter = vec3(vc) + 0.5;
+
+                fluxSum += max(em.rgb, vec3(0.0)) * areaWeight;
+                posSum  += voxelCenter * lumW;
+                wSum    += lumW;
+                count   += 1.0;
+            }
+        }
+    }
+
+    int idx = macroCellIndex(mc);
+    if (wSum > 0.0001) {
+        macroCells[idx].fluxAndWeight  = vec4(fluxSum, wSum);
+        macroCells[idx].centroidAndCnt = vec4(posSum, count);
+    } else {
+        macroCells[idx].fluxAndWeight  = vec4(0.0);
+        macroCells[idx].centroidAndCnt = vec4(0.0);
+    }
+}

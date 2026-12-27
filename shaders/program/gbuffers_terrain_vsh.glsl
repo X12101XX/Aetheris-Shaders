@@ -1,16 +1,19 @@
 // ==============================================================================
 // Aetheris Shaders — Terrain G-Buffer Vertex Shader (Opaque & Cutout Blocks)
-// Shared across Overworld & Fantasy Nether (DIMENSION_NETHER enables thermal sway)
+// Shared across Overworld & Fantasy Nether + Secondary 3D Voxelization
 // ==============================================================================
 
 #include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
 #include "/lib/util/waving.glsl"
+#include "/lib/lighting/voxel.glsl"
 
 in vec4 mc_Entity;
 in vec2 mc_midTexCoord;
 in vec4 at_tangent;
+in vec4 at_midBlock;
 
+uniform sampler2D gtexture;
 uniform mat4 gbufferModelView;
 uniform mat4 gbufferModelViewInverse;
 uniform vec3 cameraPosition;
@@ -19,6 +22,9 @@ uniform float rainStrength;
 uniform float viewWidth;
 uniform float viewHeight;
 uniform int frameCounter;
+
+layout(rgba8) writeonly uniform image3D voxelAlbedoImg;
+layout(rgba16f) writeonly uniform image3D voxelEmitImg;
 
 out vec2 texcoord;
 out vec2 lmcoord;
@@ -31,6 +37,7 @@ out vec3 feetPosOut;
 flat out vec2 midTexCoord;
 out vec2 tileHalfSize;
 flat out float vMatId;
+flat out vec3 vBlockCenterFeet;
 
 int mapBlockToMatId(int id) {
     if (id == 10001) return MAT_WATER;
@@ -39,9 +46,9 @@ int mapBlockToMatId(int id) {
     if (id == 10005) return MAT_ICE;
     if (id == 10006) return MAT_GLASS;
     if (id == 10007) return MAT_SNOW;
-    if (id == 10008) return MAT_EMISSIVE_WARM;
-    if (id == 10009) return MAT_EMISSIVE_COOL;
-    if (id == 10010 || id == 10016) return MAT_EMISSIVE_MAGIC;
+    if (id == 10008 || id == 10021 || id == 10027 || id == 10028) return MAT_EMISSIVE_WARM;
+    if (id == 10009 || id == 10022 || id == 10023 || id == 10024) return MAT_EMISSIVE_COOL;
+    if (id == 10010 || id == 10016 || id == 10025 || id == 10026) return MAT_EMISSIVE_MAGIC;
     if (id == 10011) return MAT_METAL;
     if (id == 10012) return MAT_POLISHED;
     if (id == 10013) return MAT_ORE;
@@ -53,6 +60,12 @@ int mapBlockToMatId(int id) {
     return MAT_DEFAULT;
 }
 
+bool isTerrainEmissiveBlock(int id) {
+    return (id == 10008 || id == 10009 || id == 10010 || id == 10016
+         || id == 10017 || id == 10018 || id == 10019 || id == 10020
+         || (id >= 10021 && id <= 10028));
+}
+
 void main() {
     texcoord = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
     midTexCoord = mc_midTexCoord;
@@ -60,7 +73,6 @@ void main() {
     vec2 rawLM = (gl_TextureMatrix[1] * gl_MultiTexCoord1).xy;
     lmcoord = saturate((rawLM - 0.03125) / 0.9375);
 
-    // separateAo = true places vanilla AO into gl_Color.a and keeps RGB pure biome tint
     vertTint  = gl_Color.rgb;
     vanillaAO = saturate(gl_Color.a);
 
@@ -69,8 +81,29 @@ void main() {
 
     vec4 viewPos = gl_ModelViewMatrix * gl_Vertex;
     vec3 feetPos = (gbufferModelViewInverse * viewPos).xyz;
-    vec3 worldPos = feetPos + cameraPosition;
+    vBlockCenterFeet = feetPos + at_midBlock.xyz * (1.0 / 64.0);
 
+    // Secondary voxelization write (ensures visible terrain & emitters near player are always fresh)
+    bool isEmit = isTerrainEmissiveBlock(blockId) || (at_midBlock.w >= 1.0);
+    bool writeVertex = isEmit ? ((gl_VertexID & 1) == 0) : ((gl_VertexID & 3) == 0);
+    if (writeVertex) {
+        ivec3 vc;
+        bool valid;
+        vec4 albOcc, emitRad;
+        packVoxelVertexData(
+            feetPos, cameraPosition, at_midBlock, blockId,
+            gtexture, mc_midTexCoord, tileHalfSize, vertTint,
+            vc, valid, albOcc, emitRad
+        );
+        if (valid) {
+            imageStore(voxelAlbedoImg, vc, albOcc);
+            if (emitRad.a > 0.001) {
+                imageStore(voxelEmitImg, vc, emitRad);
+            }
+        }
+    }
+
+    vec3 worldPos = feetPos + cameraPosition;
     bool isUpper = texcoord.y < mc_midTexCoord.y;
     vec3 windOffset = computeWindOffset(worldPos, blockId, isUpper, frameTimeCounter, rainStrength, lmcoord.y);
     if (dot(windOffset, windOffset) > 0.0) {

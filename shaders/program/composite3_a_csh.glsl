@@ -1,0 +1,150 @@
+// ==============================================================================
+// Aetheris Shaders — Composite Compute Pass 3A: Histogram Auto-Exposure Reduction
+// Core Principle:
+//   - Trims bottom 38% shadows & top (1 - AUTO_EXP_HIGH_PERCENTILE) highlights
+//     so small bright lamps, sun disk, lava falls & amethyst crystals naturally
+//     overexpose into bloom without darkening the entire scene.
+//   - Measures overexposed pixel area at baseTargetExp; ONLY pulls exposure back
+//     when overexposedFrac exceeds AUTO_EXP_OVEREXPOSE_AREA!
+//   - Asymmetric temporal adaptation with +-0.025 EV hysteresis deadband.
+// ==============================================================================
+
+#include "/lib/settings.glsl"
+#include "/lib/util/math.glsl"
+#include "/lib/post/exposure.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+const ivec3 workGroups = ivec3(1, 1, 1);
+
+uniform float frameTime;
+
+shared uint sBins[64];
+
+float percentileLogLuma(uint totalW, float pct) {
+    if (totalW == 0u) return -2.0;
+    float targetW = float(totalW) * clamp(pct, 0.0, 1.0);
+    float accum = 0.0;
+    for (int i = 0; i < AE_HIST_BINS; i++) {
+        float bw = float(sBins[i]);
+        if (accum + bw >= targetW) {
+            return histBinToLogLuma(i);
+        }
+        accum += bw;
+    }
+    return histBinToLogLuma(AE_HIST_BINS - 1);
+}
+
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    sBins[tid] = histBins[tid];
+    // Reset histogram immediately for next frame
+    histBins[tid] = 0u;
+    barrier();
+
+    if (tid != 0u) return;
+
+#ifndef AUTO_EXPOSURE
+    adaptedExposure = 1.0;
+    targetExposure  = 1.0;
+    overexposedFrac = 0.0;
+    initialized     = 1u;
+    return;
+#else
+    uint totalW = 0u;
+    for (int i = 0; i < AE_HIST_BINS; i++) {
+        totalW += sBins[i];
+    }
+    validPixels = totalW;
+    if (totalW < 16u) {
+        if (initialized == 0u) {
+            adaptedExposure = 1.0;
+            targetExposure  = 1.0;
+            avgLogLuma      = -2.0;
+            overexposedFrac = 0.0;
+            initialized     = 1u;
+        }
+        return;
+    }
+
+    // 1. Percentile-trimmed weighted average log2 luminance
+    float lowCut  = float(totalW) * 0.38;
+    float highCut = float(totalW) * float(AUTO_EXP_HIGH_PERCENTILE);
+    float cum = 0.0;
+    float trimLogSum = 0.0;
+    float trimW = 0.0;
+
+    for (int i = 0; i < AE_HIST_BINS; i++) {
+        float bw = float(sBins[i]);
+        float bStart = cum;
+        float bEnd   = cum + bw;
+        float ovStart = max(bStart, lowCut);
+        float ovEnd   = min(bEnd, highCut);
+        if (ovEnd > ovStart) {
+            float takeW = ovEnd - ovStart;
+            trimLogSum += histBinToLogLuma(i) * takeW;
+            trimW += takeW;
+        }
+        cum = bEnd;
+    }
+
+    float trimmedLogL = (trimW > 1.0) ? (trimLogSum / trimW) : percentileLogLuma(totalW, 0.55);
+    float trimmedLuma = exp2(clamp(trimmedLogL, LOG_LUMA_MIN, LOG_LUMA_MAX));
+    avgLogLuma = trimmedLogL;
+
+    // 2. Gentle Krawczyk-inspired key value (keeps dark caves & Nether moody, not washed grey!)
+#ifdef DIMENSION_NETHER
+    float keyBase = 0.19;
+    float minExp  = 0.26;
+    float maxExp  = 1.95;
+#else
+    float keyBase = 0.21;
+    float minExp  = 0.38;
+    float maxExp  = 2.35;
+#endif
+    float scotopicShift = mix(0.76, 1.06, smoothstep(-5.5, 0.5, trimmedLogL));
+    float keyVal = keyBase * scotopicShift;
+    float baseTargetExp = clamp(keyVal / max(trimmedLuma, 0.002), minExp, maxExp);
+
+    // 3. Large-Area Overexposure Detection at baseTargetExp
+    float overW = 0.0;
+    for (int i = 0; i < AE_HIST_BINS; i++) {
+        float binLuma = exp2(histBinToLogLuma(i));
+        if (binLuma * baseTargetExp > 1.85) {
+            overW += float(sBins[i]);
+        }
+    }
+    float overFrac = overW / float(totalW);
+    overexposedFrac = overFrac;
+
+    // 4. Only pull back exposure when large-area overexposure exceeds threshold
+    float thresh = float(AUTO_EXP_OVEREXPOSE_AREA);
+    float guardBlend = smoothstep(thresh, thresh + 0.22, overFrac);
+    float p82Luma = exp2(clamp(percentileLogLuma(totalW, 0.82), LOG_LUMA_MIN, LOG_LUMA_MAX));
+    float guardExp = clamp(1.65 / max(p82Luma, 0.01), minExp, maxExp);
+
+    float finalTarget = clamp(mix(baseTargetExp, min(baseTargetExp, guardExp), guardBlend), minExp, maxExp);
+    targetExposure = finalTarget;
+
+    // 5. Temporal eye adaptation in EV (log2) space with hysteresis deadband
+    if (initialized == 0u || isnan(adaptedExposure) || isinf(adaptedExposure) || adaptedExposure <= 0.01) {
+        adaptedExposure = finalTarget;
+        initialized = 1u;
+        return;
+    }
+
+    float dt = clamp(frameTime, 0.001, 0.25);
+    float curEV = log2(max(adaptedExposure, 0.01));
+    float tgtEV = log2(max(finalTarget, 0.01));
+    float diffEV = tgtEV - curEV;
+
+    // Ignore tiny +-0.025 EV fluctuations to prevent micro-movement flicker
+    if (abs(diffEV) < 0.025) {
+        return;
+    }
+
+    float speed = (diffEV < 0.0 ? 2.2 : 0.85) * float(AUTO_EXP_SPEED);
+    float k = 1.0 - exp(-speed * dt);
+    float nextEV = curEV + diffEV * k;
+    adaptedExposure = clamp(exp2(nextEV), minExp, maxExp);
+#endif
+}

@@ -1,8 +1,4 @@
-#version 330 compatibility
-// ==============================================================================
-// Aetheris Shaders — Translucent First-Person Hand VSH (Glass, Ice, Slime in Hand)
-// ==============================================================================
-
+#version 430 compatibility
 #include "/lib/util/math.glsl"
 
 out vec2 texcoord;

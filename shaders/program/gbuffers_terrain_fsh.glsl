@@ -1,13 +1,15 @@
 // ==============================================================================
 // Aetheris Shaders — Terrain G-Buffer Fragment Shader
-// Supports LabPBR 1.3 resource packs, Procedural Auto-PBR & Micro-Normal Relief,
-// Blackbody Plasma Fire / Soul Fire, Living Molten Lava & Bioluminescent Veins
+// Supports LabPBR 1.3, Procedural Auto-PBR & Micro-Normal Relief,
+// Blackbody Plasma Fire / Soul Fire (with Sodium fallback voxelization),
+// Living Molten Lava & Bioluminescent Veins
 // ==============================================================================
 
 #include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
 #include "/lib/util/fire.glsl"
 #include "/lib/lighting/pbr.glsl"
+#include "/lib/lighting/voxel.glsl"
 
 uniform sampler2D gtexture;
 uniform sampler2D normals;
@@ -15,6 +17,9 @@ uniform sampler2D specular;
 uniform vec3 cameraPosition;
 uniform float frameTimeCounter;
 uniform float alphaTestRef;
+
+layout(rgba8) writeonly uniform image3D voxelAlbedoImg;
+layout(rgba16f) writeonly uniform image3D voxelEmitImg;
 
 in vec2 texcoord;
 in vec2 lmcoord;
@@ -27,6 +32,7 @@ in vec3 feetPosOut;
 flat in vec2 midTexCoord;
 in vec2 tileHalfSize;
 flat in float vMatId;
+flat in vec3 vBlockCenterFeet;
 
 layout(location = 0) out vec4 outAlbedo;
 layout(location = 1) out vec4 outNormals;
@@ -41,14 +47,20 @@ void main() {
     int matId = int(floor(vMatId + 0.5));
 
     // Sodium/Fabric multipart workaround: fire & soul fire lose mc_Entity IDs.
-    // Only accept cutout flame sprites near light sources (never opaque coloured blocks).
     if (matId == MAT_DEFAULT) {
         int detectedFire = detectFireFallback(gtexture, texcoord, midTexCoord, tileHalfSize, vertTint, lmcoord);
         if (detectedFire != 0) {
             matId = detectedFire;
+            // Inject fallback-detected Fire / Soul Fire directly into the 3D voxel emitter grid!
+            ivec3 fireVC = feetToVoxelCoord(vBlockCenterFeet, cameraPosition);
+            if (inVoxelBounds(fireVC)) {
+                vec4 fAlb, fEmit;
+                int fBlockId = (detectedFire == MAT_SOUL_FIRE) ? 10018 : 10017;
+                classifyVoxelBlock(fBlockId, 15.0, vec3(1.0), vec3(1.0), fAlb, fEmit);
+                imageStore(voxelAlbedoImg, fireVC, fAlb);
+                imageStore(voxelEmitImg, fireVC, fEmit);
+            }
 #ifdef FIRE_EFFECTS
-            // Fragment-side flame sway replaces the missing block-ID vertex wind:
-            // wiggle the flame sprite strictly inside its atlas tile so it never bleeds into neighbors.
             vec3 wpSway = mod(feetPosOut + cameraPosition, 128.0);
             float tSway = mod(frameTimeCounter, 3600.0) * 3.4;
             float swayX = sin(tSway * 1.8 + wpSway.x * 3.1 + wpSway.z * 2.7) * 0.55
@@ -97,9 +109,7 @@ void main() {
     if (isFire) {
         finalAO = 1.0;
 #ifdef FIRE_EFFECTS
-        // Periodic 128-block wrap matches integer spatial frequencies (4.0, 2.5, 8.0, 5.0) for seamless float32 precision
         vec3 wp = mod(feetPosOut + cameraPosition, 128.0);
-        // Exact vertical position within flame tile [0 = hot base, 1 = flickering tips]
         float flameH = saturate(0.5 + (midTexCoord.y - texcoord.y) / max(tileHalfSize.y * 2.0, 1e-5));
         float t = mod(frameTimeCounter, 3600.0) * 3.4;
         float turb1 = valueNoise3D(wp * vec3(4.0, 2.5, 4.0) + vec3(0.0, -t, 0.0));
@@ -111,7 +121,6 @@ void main() {
 
         vec3 plasmaCol;
         if (matId == MAT_FIRE) {
-            // Physical Blackbody temperature gradient: crimson -> molten orange -> gold -> white-hot core
             vec3 cEdge = vec3(0.62, 0.04, 0.005);
             vec3 cMid  = vec3(0.96, 0.25, 0.015);
             vec3 cGold = vec3(1.14, 0.64, 0.11);
@@ -120,7 +129,6 @@ void main() {
             plasmaCol = mix(plasmaCol, cGold, smoothstep(0.34, 0.70, heat));
             plasmaCol = mix(plasmaCol, cCore, smoothstep(0.68, 0.96, heat));
         } else {
-            // Arcane Soul Fire plasma gradient: deep sapphire -> electric cyan -> ice plasma -> star-white core
             vec3 sEdge = vec3(0.05, 0.18, 0.78);
             vec3 sMid  = vec3(0.06, 0.68, 1.12);
             vec3 sIce  = vec3(0.28, 1.04, 1.22);
@@ -167,14 +175,12 @@ void main() {
 #endif
 
 #ifdef PROCEDURAL_NORMALS
-    // Tile-boundary-safe micro-relief bump mapping for vanilla textures
     if (!usedLabNormal && BUMP_STRENGTH > 0.001 && matId != MAT_FOLIAGE && matId != MAT_LEAVES && matId != MAT_GLASS && matId != MAT_WATER && viewDist < 42.0) {
         vec2 atlasSize = max(vec2(textureSize(gtexture, 0)), vec2(16.0));
         vec2 invAtlas  = 1.0 / atlasSize;
         vec2 stepUV    = 0.65 * invAtlas;
         vec2 safeStep  = min(stepUV, max(tileHalfSize * 0.85, vec2(0.0)));
 
-        // Step strictly inward toward mc_midTexCoord using explicit gradients (no center-block mip seam!)
         if (min(safeStep.x, safeStep.y) > 0.20 * min(invAtlas.x, invAtlas.y)) {
             vec2 signIn = vec2(texcoord.x > midTexCoord.x ? -1.0 : 1.0,
                                texcoord.y > midTexCoord.y ? -1.0 : 1.0);
@@ -185,8 +191,6 @@ void main() {
             float lX = sX.a > 0.5 ? luminance(sX.rgb) : lC;
             float lY = sY.a > 0.5 ? luminance(sY.rgb) : lC;
 
-            // Fade smoothly with distance and UV footprint to prevent grazing/mip shimmer
-            // Keep smooth glossy blocks (Obsidian, polished blackstone, metals) sleek instead of grainy
             float glossDamp = (matId == MAT_POLISHED || matId == MAT_METAL) ? 0.30 : 1.0;
             float mipAtten  = smoothstep(max(stepUV.x, stepUV.y) * 4.0, max(stepUV.x, stepUV.y) * 1.1, max(uvFootprint.x, uvFootprint.y));
             float distAtten = 1.0 - smoothstep(14.0, 42.0, viewDist);
@@ -198,7 +202,6 @@ void main() {
     }
 #endif
 
-    // PBR Data: prefer LabPBR 1.3 specular map when present, else Procedural Auto-PBR
     vec4 pbrData = generateAutoPBR(albedoSrgb, matId);
 #ifdef LABPBR_SUPPORT
     vec4 sTex = textureGrad(specular, texcoord, dUVdx, dUVdy);

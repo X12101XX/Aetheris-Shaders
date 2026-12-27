@@ -9,6 +9,7 @@
 #include "/lib/util/space.glsl"
 #include "/lib/atmosphere/sky.glsl"
 #include "/lib/lighting/pbr.glsl"
+#include "/lib/lighting/voxel.glsl"
 #include "/lib/water/water.glsl"
 #ifndef DIMENSION_NETHER
 #include "/lib/atmosphere/clouds.glsl"
@@ -21,6 +22,10 @@ uniform sampler2D colortex6;
 uniform sampler2D colortex7;
 uniform sampler2D depthtex0;
 uniform sampler2D depthtex1;
+uniform sampler3D voxelAlbedoTex;
+uniform sampler3D voxelEmitTex;
+uniform sampler3D voxelIrradATex;
+uniform sampler3D voxelIrradBTex;
 #ifndef DIMENSION_NETHER
 uniform sampler2D shadowtex1;
 uniform sampler2D shadowcolor0;
@@ -98,7 +103,6 @@ void main() {
     vec4 transAlbedo = texture(colortex5, texcoord);
     vec4 transNorms  = texture(colortex6, texcoord);
 
-    float blockLight = transData.r;
     float skyLight   = transData.g;
     int   matId      = int(floor(transData.b * 255.0 + 0.5));
 
@@ -108,6 +112,10 @@ void main() {
     vec3 backFeet  = viewToFeet(backView, gbufferModelViewInverse);
     vec3 worldPos  = frontFeet + cameraPosition;
     float viewDist = length(frontFeet);
+
+    vec3 voxelProbe = ((frameCounter & 1) == 0)
+        ? sampleVoxelColoredProbe(voxelEmitTex, voxelIrradATex, frontFeet, cameraPosition)
+        : sampleVoxelColoredProbe(voxelEmitTex, voxelIrradBTex, frontFeet, cameraPosition);
 
     vec3 viewSurfN  = decodeNormal(transNorms.xy);
     vec3 viewGeoN   = decodeNormal(transNorms.zw);
@@ -197,8 +205,8 @@ void main() {
 
         vec3 hemiWaterAmb = mix(atm.ambientGround, atm.ambientSky, 0.72) * ambScale;
         vec3 waterLight = (hemiWaterAmb * 0.88 + atm.directColor * (0.28 + 0.72 * shadowVis) * 0.42 * directVis) * skyVis
-                        + vec3(1.0, 0.62, 0.28) * safePow(blockLight, 2.2) * 1.25
-                        + vec3(0.015, 0.028, 0.038);
+                        + voxelProbe * 0.85
+                        + vec3(0.008, 0.015, 0.022);
 
         vec3 bodyColor;
         if (fromBelow) {
@@ -228,18 +236,29 @@ void main() {
         } else {
             vec3 envRefl = vec3(0.0);
             if (ssr.a < 0.995) {
+                vec4 voxelRT = vec4(0.0);
+#ifdef RT_REFLECTIONS
+                vec3 vOrigin = feetToVoxelPos(frontFeet, cameraPosition) + wGeoN * 0.12;
+                if (inVoxelBounds(ivec3(floor(vOrigin)))) {
+                    voxelRT = ((frameCounter & 1) == 0)
+                        ? traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradATex, vOrigin, worldRefl, 40)
+                        : traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradBTex, vOrigin, worldRefl, 40);
+                }
+#endif
                 vec4 worldRT = vec4(0.0);
+                if (voxelRT.a < 0.995) {
 #ifndef DIMENSION_NETHER
 #ifdef RT_REFLECTIONS
-                worldRT = traceWorldShadowReflection(
-                    shadowtex1, shadowcolor0, shadowcolor1,
-                    frontFeet, wGeoN, worldRefl, atm,
-                    shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, dither
-                );
+                    worldRT = traceWorldShadowReflection(
+                        shadowtex1, shadowcolor0, shadowcolor1,
+                        frontFeet, wGeoN, worldRefl, atm,
+                        shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, dither
+                    );
 #endif
 #endif
+                }
                 vec3 skyRefl = vec3(0.0);
-                if (worldRT.a < 0.995) {
+                if (voxelRT.a < 0.995 && worldRT.a < 0.995) {
                     skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, true) * skyVis;
 #ifndef DIMENSION_NETHER
                     if (worldRefl.y > 0.015 && skyVis > 0.08) {
@@ -247,10 +266,10 @@ void main() {
                         skyRefl = skyRefl * (1.0 - reflClouds.a) + reflClouds.rgb * skyVis;
                     }
 #endif
-                    skyRefl += atm.ambientGround * 0.14 * (1.0 - skyVis)
-                             + vec3(1.0, 0.62, 0.28) * safePow(blockLight, 2.2) * 0.28 * (1.0 - skyVis * 0.7);
+                    skyRefl += atm.ambientGround * 0.08 * (1.0 - skyVis) + voxelProbe * 0.12 * (1.0 - skyVis * 0.7);
                 }
-                envRefl = mix(skyRefl, worldRT.rgb, worldRT.a);
+                vec3 farRefl = mix(skyRefl, worldRT.rgb, worldRT.a);
+                envRefl = mix(farRefl, voxelRT.rgb, voxelRT.a);
             }
             reflection = mix(envRefl, ssr.rgb, ssr.a);
         }
@@ -272,10 +291,9 @@ void main() {
         float sunSpec = (sharpSparkle + broadSheen) * fresnel * NdotL;
         vec3 glitter = atm.directColor * min(sunSpec, 18.0) * shadowVis * directVis * (fromBelow ? 0.0 : 1.0);
 
-        if (!fromBelow && blockLight > 0.08) {
+        if (!fromBelow && maxOf(voxelProbe) > 0.01) {
             float waveFacet = safePow(saturate(1.0 - abs(dot(N, worldV) - 0.35)), 4.0) * saturate(1.0 - N.y + 0.12) * 3.0;
-            float fireFlicker = 0.92 + 0.08 * sin(frameTimeCounter * 8.1 + worldPos.x * 0.9);
-            glitter += vec3(1.0, 0.56, 0.18) * safePow(blockLight, 2.1) * waveFacet * fresnel * fireFlicker * 1.35;
+            glitter += voxelProbe * waveFacet * fresnel * 0.72;
         }
 
         vec3 waterCol = mix(bodyColor, reflection, saturate(fresnel)) + glitter;
@@ -293,8 +311,8 @@ void main() {
                 float foamMask = edgeBand * smoothstep(0.60, 0.86, lace);
                 float weatherBoost = mix(0.22, 0.38, rainStrength) * biomeFoamScale;
                 vec3 foamLight = (hemiWaterAmb * 0.88 + atm.directColor * shadowVis * 0.32 * directVis) * skyVis
-                               + vec3(1.0, 0.62, 0.28) * safePow(blockLight, 2.2) * 1.10
-                               + vec3(0.025);
+                               + voxelProbe * 0.75
+                               + vec3(0.012);
                 // Water-tinted translucent meniscus froth instead of chalky opaque white!
                 vec3 foamCol = mix(scatterCol * 2.2 + vec3(0.55), vec3(0.84, 0.92, 0.96), 0.62) * foamLight;
                 waterCol = mix(waterCol, foamCol, foamMask * weatherBoost);
@@ -322,16 +340,15 @@ void main() {
 
     vec3 hemiAmb = mix(atm.ambientGround, atm.ambientSky, N.y * 0.5 + 0.5) * ambScale;
 #ifdef DIMENSION_NETHER
-    vec3 transTorchCol = mix(vec3(1.0, 0.65, 0.32), vec3(0.58, 0.88, 1.12), atm.netherSoulWeight * 0.16);
-    vec3 surfLight = hemiAmb * skyVis
-                   + atm.netherKeyCol * saturate(dot(N, atm.lightDir) * 0.70 + 0.30) * (INV_PI * 0.65)
-                   + transTorchCol * safePow(blockLight, 2.2) * 1.85
-                   + vec3(0.035) * float(NETHER_BRIGHTNESS);
+    vec3 surfLight = hemiAmb * 0.65
+                   + atm.netherKeyCol * saturate(dot(N, atm.lightDir) * 0.70 + 0.30) * (INV_PI * 0.35)
+                   + voxelProbe * 0.95
+                   + vec3(0.008) * float(NETHER_BRIGHTNESS);
 #else
     vec3 surfLight = hemiAmb * skyVis
                    + atm.directColor * saturate(dot(N, atm.lightDir)) * shadowVis * directVis * 0.55
-                   + vec3(1.0, 0.65, 0.32) * safePow(blockLight, 2.2) * 1.8
-                   + vec3(0.025);
+                   + voxelProbe * 0.95
+                   + vec3(0.006);
 #endif
 
     vec3 surfaceCol = tint * surfLight;
@@ -384,31 +401,43 @@ void main() {
 
     vec3 envRefl = vec3(0.0);
     if (ssr.a < 0.995) {
+        vec4 voxelRT = vec4(0.0);
+#ifdef RT_REFLECTIONS
+        vec3 vOrigin = feetToVoxelPos(frontFeet, cameraPosition) + wGeoN * 0.12;
+        if (inVoxelBounds(ivec3(floor(vOrigin)))) {
+            voxelRT = ((frameCounter & 1) == 0)
+                ? traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradATex, vOrigin, worldRefl, 40)
+                : traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradBTex, vOrigin, worldRefl, 40);
+        }
+#endif
         vec4 worldRT = vec4(0.0);
+        if (voxelRT.a < 0.995) {
 #ifndef DIMENSION_NETHER
 #ifdef RT_REFLECTIONS
-        worldRT = traceWorldShadowReflection(
-            shadowtex1, shadowcolor0, shadowcolor1,
-            frontFeet, wGeoN, worldRefl, atm,
-            shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, dither
-        );
+            worldRT = traceWorldShadowReflection(
+                shadowtex1, shadowcolor0, shadowcolor1,
+                frontFeet, wGeoN, worldRefl, atm,
+                shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, dither
+            );
 #endif
-#endif
-        vec3 skyRefl = vec3(0.0);
-        if (worldRT.a < 0.995) {
-#ifdef DIMENSION_NETHER
-            float lavaProx = exp(-max(worldPos.y - 31.0, 0.0) * 0.024) * smoothstep(130.0, 118.0, worldPos.y);
-            vec3 nSky = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, true);
-            vec3 lavaRefl = atm.netherLavaGlow * (0.14 + 0.32 * lavaProx);
-            skyRefl = mix(lavaRefl, max(nSky, atm.ambientSky * 0.32 * INV_PI), smoothstep(-0.35, 0.40, worldRefl.y))
-                    + transTorchCol * safePow(blockLight, 2.1) * 0.36;
-#else
-            skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, false) * skyVis
-                    + atm.ambientGround * 0.14 * (1.0 - skyVis)
-                    + vec3(1.0, 0.62, 0.28) * safePow(blockLight, 2.2) * 0.25 * (1.0 - skyVis * 0.6);
 #endif
         }
-        envRefl = mix(skyRefl, worldRT.rgb, worldRT.a);
+        vec3 skyRefl = vec3(0.0);
+        if (voxelRT.a < 0.995 && worldRT.a < 0.995) {
+#ifdef DIMENSION_NETHER
+            float lavaProx = exp(-max(worldPos.y - 31.0, 0.0) * 0.028) * smoothstep(130.0, 118.0, worldPos.y);
+            vec3 nSky = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, true);
+            vec3 lavaRefl = atm.netherLavaGlow * (0.06 + 0.18 * lavaProx);
+            skyRefl = mix(lavaRefl, max(nSky, atm.ambientSky * 0.20 * INV_PI), smoothstep(-0.35, 0.40, worldRefl.y))
+                    + voxelProbe * 0.14;
+#else
+            skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, false) * skyVis
+                    + atm.ambientGround * 0.08 * (1.0 - skyVis)
+                    + voxelProbe * 0.12 * (1.0 - skyVis * 0.6);
+#endif
+        }
+        vec3 farRefl = mix(skyRefl, worldRT.rgb, worldRT.a);
+        envRefl = mix(farRefl, voxelRT.rgb, voxelRT.a);
     }
     vec3 refl = mix(envRefl, ssr.rgb, ssr.a);
 
