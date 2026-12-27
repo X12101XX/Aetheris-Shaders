@@ -41,6 +41,12 @@ flat out float vMatId;
 flat out vec3 vBlockCenterFeet;
 
 int mapBlockToMatId(int id) {
+    if (id >= 10100 && id < 10180) {
+        if (id >= 10160) return MAT_SNOW;
+        if (id >= 10140) return MAT_POLISHED;
+        if (id >= 10120) return MAT_METAL;
+        return MAT_DEFAULT;
+    }
     if (id == 10001) return MAT_WATER;
     if (id == 10002 || id == 10003) return MAT_FOLIAGE;
     if (id == 10004) return MAT_LEAVES;
@@ -48,7 +54,7 @@ int mapBlockToMatId(int id) {
     if (id == 10006 || id == 10032) return MAT_GLASS;
     if (id == 10007) return MAT_SNOW;
     if (id == 10008 || id == 10021 || id == 10027 || id == 10028) return MAT_EMISSIVE_WARM;
-    if (id == 10009 || id == 10022 || id == 10023 || id == 10024 || id == 10029) return MAT_EMISSIVE_COOL;
+    if (id == 10009 || id == 10022 || id == 10023 || id == 10024 || id == 10029 || id == 10033) return MAT_EMISSIVE_COOL;
     if (id == 10010 || id == 10016 || id == 10025 || id == 10026) return MAT_EMISSIVE_MAGIC;
     if (id == 10011 || id == 10031) return MAT_METAL;
     if (id == 10012) return MAT_POLISHED;

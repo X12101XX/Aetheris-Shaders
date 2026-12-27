@@ -7,6 +7,7 @@
 
 #include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
+#include "/lib/lighting/voxel_shapes.glsl"
 
 const ivec3 VOXEL_SIZE = ivec3(128, 128, 128);
 const ivec3 VOXEL_HALF = ivec3(64, 64, 64);
@@ -105,6 +106,7 @@ vec3 vividEmitterHue(vec3 linCol, float satBoost) {
 //       0.26 : translucent stained glass / ice / slime / nether portal
 //       0.50 : partial emitter / leaves
 //       0.85 : solid opaque block
+//       220..238 / 255 : partial block shape (see voxel_shapes.glsl)
 //       1.00 : full-block emitter
 //   outEmitRad.rgb   = physical HDR emitted radiance
 //   outEmitRad.a     = physical fill radius [0.0 = non-emitter, 0.32..1.0]
@@ -124,6 +126,11 @@ void classifyVoxelBlock(
     outAlbedoOcc = vec4(safeAlb, 0.85);
     outEmitRad   = vec4(0.0);
 
+    if (blockId >= 10100 && blockId < 10180) {
+        int shape = (blockId - 10100) % 20;
+        outAlbedoOcc.a = float(220 + shape) / 255.0;
+        return;
+    }
     // Shade the visible cutout texels in the G-buffer, but never turn an
     // entire web, ladder or grille into an opaque cube in the light volume.
     if (blockId == 10002 || blockId == 10003 || blockId == 10030 || blockId == 10031) {
@@ -191,8 +198,16 @@ void classifyVoxelBlock(
         outEmitRad   = vec4(vec3(0.09, 0.86, 1.00) * (14.2 * emMul), 0.42);
         return;
     }
+    if (blockId == 10033) {
+        // Four waterlogged pickles emit level 15 but never fill the voxel.
+        float level = blockLightAttr > 0.0 ? saturate(blockLightAttr / 15.0) : 0.4;
+        vec3 aqua = vec3(0.52, 0.94, 1.0);
+        outAlbedoOcc = vec4(aqua, 0.18);
+        outEmitRad = vec4(aqua * (level * 12.2 * emMul), mix(0.32, 0.46, level));
+        return;
+    }
     if (blockId == 10023) {
-        // Sea Lantern / Beacon / Conduit / Sea Pickle
+        // Sea Lantern / Beacon / Conduit
         bool isFull = (blockLightAttr >= 14.0);
         outAlbedoOcc = vec4(vec3(0.52, 0.94, 1.00), isFull ? 1.00 : 0.45);
         outEmitRad   = vec4(vec3(0.52, 0.94, 1.00) * ((isFull ? 12.0 : 12.2) * emMul), isFull ? 1.00 : 0.48);
@@ -344,7 +359,7 @@ void packVoxelVertexData(
     // Non-occluding cutouts and fixed-colour lights need no atlas taps.
     if (blockId == 10001 || blockId == 10002 || blockId == 10003 || blockId == 10008
         || (blockId >= 10016 && blockId <= 10019) || (blockId >= 10021 && blockId <= 10023)
-        || (blockId >= 10029 && blockId <= 10032)) {
+        || (blockId >= 10029 && blockId <= 10033)) {
         classifyVoxelBlock(blockId, blockLightAttr, vec3(0.0), vec3(0.0), outAlbOcc, outEmit);
         return;
     }
@@ -406,6 +421,16 @@ vec3 traceVoxelShadowRay(
     );
 
     vec3 trans = vec3(1.0);
+    // A ray can start in the open half of a stair, or inside a pane
+    // touching the receiver. Test the initial cell exactly once.
+    if (inVoxelBounds(vc)) {
+        vec4 first = texelFetch(voxelAlbedoTex, vc, 0);
+        if (partialVoxel(first.a) && hitsVoxelShape(first.a, originV - vec3(vc), vec3(stepDir) * invDir, maxDist))
+            return vec3(0.0);
+        if (vc == targetVC) return trans;
+        if (first.a >= 0.20 && first.a < 0.42) trans *= glassTransmission(first.rgb);
+        else if (first.a > 0.10 && first.a < 0.20) trans *= vec3(0.88, 0.95, 0.99);
+    }
     float t = 0.0;
     const int MAX_SHADOW_STEPS = 72;
 
@@ -413,11 +438,13 @@ vec3 traceVoxelShadowRay(
         t = stepVoxel(vc, tMax, stepDir, invDir);
 
         if (t >= maxDist || !inVoxelBounds(vc)) break;
-        if (vc == targetVC) return trans;
-
         vec4 vox = texelFetch(voxelAlbedoTex, vc, 0);
         float occ = vox.a;
+        // An emitter may occupy its target voxel, but a handheld source
+        // can also sit in the empty part of a non-emitting stair.
+        if (vc == targetVC && !partialVoxel(occ)) return trans;
         if (occ >= 0.72) {
+            if (partialVoxel(occ) && !hitsVoxelShape(occ, originV - vec3(vc), vec3(stepDir) * invDir, maxDist)) continue;
             return vec3(0.0);
         } else if (occ >= 0.20 && occ < 0.42) {
             // Stained glass / ice / slime colored transmission
@@ -464,16 +491,6 @@ vec3 evaluateHeldLight(sampler3D albedoTex, vec3 origin, vec3 feet, vec3 normal,
     if (cosine <= 0.0) return vec3(0.0);
     vec3 target = feetToVoxelPos(source, camera);
     vec3 visibility = traceVoxelShadowRay(albedoTex, origin, target, ivec3(floor(target)));
-    // The surface bias can place the ray inside the pane against the wall.
-    // DDA starts at the next boundary, so account for that first cell here.
-    ivec3 cell = ivec3(floor(origin));
-    if (cell != ivec3(floor(target))) {
-        vec4 medium = texelFetch(albedoTex, cell, 0);
-        if (medium.a >= 0.20 && medium.a < 0.42)
-            visibility *= glassTransmission(medium.rgb);
-        else if (medium.a > 0.10 && medium.a < 0.20)
-            visibility *= vec3(0.88, 0.95, 0.99);
-    }
     float falloff = sq(saturate(1.0 - d2 / sq(radius))) / (1.0 + d2 * 0.32);
     return heldLightColor(id1, val1, id2, val2) * visibility
          * (level / 15.0 * cosine * falloff * 5.5 * float(EMISSIVE_INTENSITY) * float(RT_COLORED_LIGHT_STRENGTH));
@@ -528,10 +545,9 @@ vec3 localEmitterLight(sampler3D albedoTex, sampler3D emitTex, vec3 origin, vec3
         float coverage = facing * sq(radius) / (d2 + 0.85 * sq(radius));
         float weight = localEmitterWeight(delta) * coverage;
         if (weight <= 0.0) continue;
-        // Only diagonally adjacent cells can have intervening geometry.
-        ivec3 offset = abs(cell - base);
+        // Even adjacent lamps can be behind a riser or a pane in the first cell.
         vec3 visibility = vec3(1.0);
-        if (offset.x + offset.y + offset.z > 1)
+        if (cell != base)
             visibility = traceVoxelShadowRay(albedoTex, origin, center, cell);
         light += em.rgb * visibility * weight;
     }
@@ -551,6 +567,7 @@ vec3 traceVoxelHemisphereRay(
     int maxSteps,
     bool useBounceCache,
     ivec3 localAxis,
+    vec4 first,
     out bool hitSky,
     out vec3 skyTrans
 ) {
@@ -577,6 +594,10 @@ vec3 traceVoxelHemisphereRay(
     );
 
     vec3 throughput = vec3(1.0);
+    if (partialVoxel(first.a) && hitsVoxelShape(first.a, originV - vec3(vc), vec3(stepDir) * invDir, 256.0))
+        return vec3(0.0);
+    if (first.a >= 0.20 && first.a < 0.42) throughput *= glassTransmission(first.rgb);
+    else if (first.a > 0.10 && first.a < 0.20) throughput *= vec3(0.88, 0.95, 0.99);
     vec3 radiance   = vec3(0.0);
     float t = 0.0;
 
@@ -592,6 +613,7 @@ vec3 traceVoxelHemisphereRay(
         vec4 vox = texelFetch(voxelAlbedoTex, vc, 0);
         float occ = vox.a;
         if (occ <= 0.0) continue;
+        if (partialVoxel(occ) && !hitsVoxelShape(occ, originV - vec3(vc), vec3(stepDir) * invDir, 256.0)) continue;
         vec4 em = texelFetch(voxelEmitTex, vc, 0);
 
         // Direct emitter hit paired cleanly with far-field RIS NEE (wNear + wFar == 1.0)
@@ -668,6 +690,9 @@ vec4 traceVoxelReflectionRay(
         ((dir.z >= 0.0 ? float(vc.z + 1) - originV.z : originV.z - float(vc.z))) * invDir.z
     );
 
+    float first = texelFetch(voxelAlbedoTex, vc, 0).a;
+    if (partialVoxel(first) && hitsVoxelShape(first, originV - vec3(vc), vec3(stepDir) * invDir, 256.0))
+        return vec4(max(texelFetch(voxelIrradTex, vc, 0).rgb, vec3(0.0)), 1.0);
     vec3 throughput = vec3(1.0);
     for (int i = 0; i < maxSteps; i++) {
         stepVoxel(vc, tMax, stepDir, invDir);
@@ -677,6 +702,7 @@ vec4 traceVoxelReflectionRay(
         vec4 vox = texelFetch(voxelAlbedoTex, vc, 0);
         float occ = vox.a;
         if (occ <= 0.0) continue;
+        if (partialVoxel(occ) && !hitsVoxelShape(occ, originV - vec3(vc), vec3(stepDir) * invDir, 256.0)) continue;
         vec4 em = texelFetch(voxelEmitTex, vc, 0);
         float conf = 1.0 - smoothstep(float(maxSteps) * 0.55, float(maxSteps), float(i));
         if (em.a > 0.01) {
@@ -705,27 +731,30 @@ vec3 sampleVoxelColoredProbe(
     vec3 feetPos,
     vec3 camPos
 ) {
-    ivec3 baseVC = feetToVoxelCoord(feetPos, camPos);
-    if (!inVoxelBounds(baseVC)) return vec3(0.0);
-
+    // Interpolate at voxel centres. The old 7-cell cross snapped all
+    // weights at once at each block boundary, especially visible on water.
+    vec3 p = feetToVoxelPos(feetPos, camPos) - 0.5;
+    ivec3 base = ivec3(floor(p));
+    if (!inVoxelBounds(base) || !inVoxelBounds(base + 1)) return vec3(0.0);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
     vec3 accum = vec3(0.0);
-    float wSum = 0.0;
-    const ivec3 offs[7] = ivec3[7](
-        ivec3(0, 0, 0),
-        ivec3(1, 0, 0), ivec3(-1, 0, 0),
-        ivec3(0, 1, 0), ivec3(0, -1, 0),
-        ivec3(0, 0, 1), ivec3(0, 0, -1)
-    );
-    for (int i = 0; i < 7; i++) {
-        ivec3 vc = baseVC + offs[i];
-        if (!inVoxelBounds(vc)) continue;
-        float w = (i == 0) ? 2.0 : 1.0;
-        vec3 em  = max(texelFetch(voxelEmitTex, vc, 0).rgb, vec3(0.0)) * 0.35;
-        vec3 irr = max(texelFetch(voxelIrradTex, vc, 0).rgb, vec3(0.0));
-        accum += (em + irr) * w;
-        wSum  += w;
+    for (int i = 0; i < 8; ++i) {
+        ivec3 corner = (ivec3(i) >> ivec3(0, 1, 2)) & 1;
+        vec3 w = mix(1.0 - f, f, vec3(corner));
+        vec4 cached = texelFetch(voxelIrradTex, base + corner, 0);
+        if (cached.a < 0.0) {
+            // Negative cache alpha marks an emitter. Use a radial footprint
+            // for its direct light, without counting cached emission again.
+            vec3 d = p - vec3(base + corner);
+            float falloff = sq(saturate(1.0 - dot(d, d)));
+            vec4 em = texelFetch(voxelEmitTex, base + corner, 0);
+            accum += em.rgb * (0.20 * em.a * falloff);
+        } else {
+            accum += max(cached.rgb, vec3(0.0)) * (w.x * w.y * w.z);
+        }
     }
-    return (accum / max(wSum, 1.0)) * float(RT_COLORED_LIGHT_STRENGTH);
+    return accum * float(RT_COLORED_LIGHT_STRENGTH);
 }
 
 // Orthonormal basis from unit normal (Duff et al., branchless)
@@ -762,7 +791,7 @@ vec3 evaluateVoxelColoredLighting(
     vec3 camPos,
     vec3 worldSurfN,
     vec3 worldGeoN,
-    bool isLeaf,
+    bool reducedBudget,
     float skyLightHint,
     vec3 skyZenith,
     vec3 skyHorizon,
@@ -784,12 +813,14 @@ vec3 evaluateVoxelColoredLighting(
         return vec3(0.0);
     }
 
-    // Nudge out of accidental solid starting voxel (stairs/slabs/partial blocks)
+    // Do not nudge through thin geometry or across a stair riser.
     ivec3 startVC = ivec3(floor(originV));
-    if (texelFetch(voxelAlbedoTex, startVC, 0).a >= 0.72) {
+    vec4 first = texelFetch(voxelAlbedoTex, startVC, 0);
+    if (first.a >= 0.72 && !partialVoxel(first.a)) {
         vec3 nudged = vPos + worldGeoN * 0.18;
         if (inVoxelBounds(ivec3(floor(nudged)))) {
             originV = nudged;
+            first = texelFetch(voxelAlbedoTex, ivec3(floor(originV)), 0);
         }
     }
 
@@ -807,15 +838,15 @@ vec3 evaluateVoxelColoredLighting(
 #else
     const bool useBounceCache = false;
 #endif
-    // Coarse foliage and distant receivers share a smaller indirect budget.
-    int hemiSamples = (isLeaf || dot(feetPos, feetPos) > 400.0) ? RT_SAMPLES / 2 : RT_SAMPLES;
+    // Direct visibility is independent of this indirect sampling budget.
+    int hemiSamples = reducedBudget ? RT_SAMPLES / 2 : RT_SAMPLES;
     const int MAX_STEPS = RT_MAX_STEPS;
     startVC = ivec3(floor(originV));
     ivec3 centerMC = startVC / 4;
     uvec4 nearby = nearbyEmitters[macroCellIndex(centerMC)];
     bool hasNearby = any(notEqual(nearby, uvec4(0u)));
     vec4 startEm = hasNearby ? texelFetch(voxelEmitTex, startVC, 0) : vec4(0.0);
-    bool solidEmitter = startEm.a > 0.01 && texelFetch(voxelAlbedoTex, startVC, 0).a >= 0.72;
+    bool solidEmitter = startEm.a > 0.01 && first.a >= 0.72;
     vec3 n = abs(worldGeoN);
     ivec3 axis = n.y >= max(n.x, n.z) ? ivec3(0, 1, 0)
                : n.x >= n.z ? ivec3(1, 0, 0) : ivec3(0, 0, 1);
@@ -847,7 +878,7 @@ vec3 evaluateVoxelColoredLighting(
         vec3 skyTrans = vec3(1.0);
         vec3 rayRad = traceVoxelHemisphereRay(
             voxelAlbedoTex, voxelEmitTex, voxelIrradTex,
-            originV, rayDir, MAX_STEPS, useBounceCache, axis, hitSky, skyTrans
+            originV, rayDir, MAX_STEPS, useBounceCache, axis, first, hitSky, skyTrans
         );
         hemiAccum += rayRad;
 

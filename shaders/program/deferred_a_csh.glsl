@@ -38,10 +38,10 @@ uniform float rainStrength;
 uniform float thunderStrength;
 uniform int frameCounter;
 
-vec3 readPrevIrrad(ivec3 vc, bool writeToA) {
-    if (!inVoxelBounds(vc)) return vec3(0.0);
-    return writeToA ? texelFetch(voxelIrradBTex, vc, 0).rgb
-                    : texelFetch(voxelIrradATex, vc, 0).rgb;
+vec4 readPrevIrrad(ivec3 vc, bool writeToA) {
+    if (!inVoxelBounds(vc)) return vec4(0.0);
+    return writeToA ? texelFetch(voxelIrradBTex, vc, 0)
+                    : texelFetch(voxelIrradATex, vc, 0);
 }
 
 // The previous compute pass has finished writing macroCells. Share this
@@ -80,12 +80,25 @@ void main() {
     // Reproject previous frame's voxel radiance cache using exact integer camera delta
     ivec3 camDelta = getVoxelCameraDelta(cameraPosition, previousCameraPosition);
     ivec3 prevVC = vc + camDelta;
-    bool hasPrev = inVoxelBounds(prevVC);
-    vec3 prevRad = hasPrev ? max(readPrevIrrad(prevVC, writeToA), vec3(0.0)) : vec3(0.0);
-    if (any(isnan(prevRad)) || any(isinf(prevRad))) {
-        prevRad = vec3(0.0);
-        hasPrev = false;
+    // Retain the occupancy tag in the cache. Newly visible cells and a
+    // change of shape or emission must never inherit the old surface.
+    vec4 prev = readPrevIrrad(prevVC, writeToA);
+    float tag = emit.a > 0.005 ? -emit.a : albOcc.a;
+    bool hasPrev = frameCounter > 0 && abs(prev.a - tag) < 0.001
+                && !any(isnan(prev)) && !any(isinf(prev));
+    vec3 prevRad = hasPrev ? max(prev.rgb, vec3(0.0)) : vec3(0.0);
+#ifdef RT_GI
+    // Refresh distant diffuse bounces every other frame in world-aligned
+    // tiles. Reproject on skipped frames, and always update emitters.
+    vec3 rel = voxelToFeetPos(vec3(vc) + 0.5, cameraPosition);
+    bool stagger = hasPrev && tag > 0.0 && dot(rel, rel) > 576.0;
+    ivec3 tile = (vc + ivec3(floor(cameraPosition))) >> 3;
+    if (stagger && ((tile.x + tile.y + tile.z + frameCounter) & 1) != 0) {
+        if (writeToA) imageStore(voxelIrradAImg, vc, prev);
+        else          imageStore(voxelIrradBImg, vc, prev);
+        return;
     }
+#endif
 
     vec3 outRad = vec3(0.0);
 
@@ -138,7 +151,8 @@ void main() {
         // Skip rays whose immediate neighbor is completely solid opaque rock (interior wall culling)
         ivec3 nbVC = vc + ivec3(faceN);
         if (!inVoxelBounds(nbVC)) continue;
-        if (texelFetch(voxelAlbedoTex, nbVC, 0).a >= 0.72) continue;
+        float neighbor = texelFetch(voxelAlbedoTex, nbVC, 0).a;
+        if (neighbor >= 0.72 && !partialVoxel(neighbor)) continue;
 
         float u1 = fract(seedA + float(i) * 0.61803398875);
         float u2 = fract(seedB + float(i) * 0.38196601125);
@@ -171,13 +185,17 @@ void main() {
                 break;
             }
             vec4 aHit = texelFetch(voxelAlbedoTex, rvc, 0);
+            if (partialVoxel(aHit.a) && !hitsVoxelShape(aHit.a, origin - vec3(rvc), vec3(stepDir) * invDir, 256.0))
+                aHit.a = 0.0;
             vec4 eHit = aHit.a > 0.0 ? texelFetch(voxelEmitTex, rvc, 0) : vec4(0.0);
             if (eHit.a > 0.005) {
                 gather += max(eHit.rgb, vec3(0.0)) * throughput;
                 if (aHit.a >= 0.72) break;
             }
             if (aHit.a >= 0.72) {
-                gather += max(readPrevIrrad(rvc + camDelta, writeToA), vec3(0.0)) * throughput * 0.72;
+                vec4 bounce = readPrevIrrad(rvc + camDelta, writeToA);
+                if (abs(bounce.a - aHit.a) < 0.001)
+                    gather += max(bounce.rgb, vec3(0.0)) * throughput * 0.72;
                 break;
             } else if (aHit.a >= 0.20 && aHit.a < 0.42) {
                 throughput *= mix(vec3(1.0), clamp(aHit.rgb * 1.45, vec3(0.04), vec3(0.98)), 0.78);
@@ -196,7 +214,10 @@ void main() {
     if (any(isnan(outRad)) || any(isinf(outRad))) outRad = vec3(0.0);
 
     float alpha = hasPrev ? 0.22 : 1.0;
+#ifdef RT_GI
+    if (stagger) alpha = 1.0 - sq(1.0 - alpha);
+#endif
     vec3 blended = mix(prevRad, outRad, alpha);
-    if (writeToA) imageStore(voxelIrradAImg, vc, vec4(blended, 1.0));
-    else          imageStore(voxelIrradBImg, vc, vec4(blended, 1.0));
+    if (writeToA) imageStore(voxelIrradAImg, vc, vec4(blended, tag));
+    else          imageStore(voxelIrradBImg, vc, vec4(blended, tag));
 }

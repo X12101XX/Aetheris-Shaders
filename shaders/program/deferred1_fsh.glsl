@@ -17,6 +17,13 @@
 uniform sampler2D depthtex0;
 uniform sampler2D colortex1;
 uniform sampler2D colortex2;
+#ifdef TAA_ENABLED
+uniform sampler2D colortex9;
+uniform sampler2D colortex10;
+uniform mat4 gbufferPreviousModelView;
+uniform mat4 gbufferPreviousProjection;
+uniform vec3 previousCameraPosition;
+#endif
 
 uniform sampler3D voxelAlbedoTex;
 uniform sampler3D voxelEmitTex;
@@ -41,6 +48,26 @@ in vec2 texcoord;
 
 layout(location = 0) out vec4 outRTIrrad;
 layout(location = 1) out vec4 outLocalLight; // Deterministic direct light bypasses SVGF
+
+// Use the nearest reprojected history tap only to choose a ray budget.
+// SVGF still validates all four taps independently for colour reconstruction.
+bool stableReceiver(vec3 feet, vec3 normal, float blockLight) {
+#ifdef TAA_ENABLED
+    vec3 prevView = feetToView(feet + (cameraPosition - previousCameraPosition), gbufferPreviousModelView);
+    vec4 clip = gbufferPreviousProjection * vec4(prevView, 1.0);
+    if (clip.w <= 0.0 || frameCounter < 8) return false;
+    ivec2 size = textureSize(colortex10, 0);
+    vec2 uv = clip.xy / clip.w * 0.5 + 0.5 + rasterJitterUV(frameCounter - 1, size);
+    if (any(lessThan(uv, vec2(0))) || any(greaterThanEqual(uv, vec2(1)))) return false;
+    ivec2 p = ivec2(uv * vec2(size));
+    vec4 meta = texelFetch(colortex10, p, 0);
+    vec4 noise = texelFetch(colortex9, p, 0);
+    return meta.a >= 8.0 && meta.a <= 16.0 && abs(meta.r + prevView.z) < max(0.04, -prevView.z * 0.01)
+        && dot(decodeNormal(meta.gb), normal) > 0.95 && abs(noise.b - blockLight) < 0.05 && noise.g < 0.12;
+#else
+    return false;
+#endif
+}
 
 void main() {
     outLocalLight = vec4(0.0);
@@ -70,13 +97,15 @@ void main() {
     AtmosphereParams atm = computeAtmosphereParams(sunDir, moonDir, rainStrength, thunderStrength);
     atm = applyNetherBiomeMood(atm, fogColor);
 
+    bool reducedBudget = matId == MAT_LEAVES || dot(feetPos, feetPos) > 400.0
+                      || stableReceiver(feetPos, worldGeoN, matLight.r);
     float skyRTVis = 0.0;
     vec3 irrad, localLight;
     if ((frameCounter & 1) == 0) {
         irrad = evaluateVoxelColoredLighting(
             voxelAlbedoTex, voxelEmitTex, voxelIrradATex,
             feetPos, cameraPosition, worldSurfN, worldGeoN,
-            matId == MAT_LEAVES, matLight.g, atm.skyZenith, atm.skyHorizon,
+            reducedBudget, matLight.g, atm.skyZenith, atm.skyHorizon,
             heldItemId, heldBlockLightValue, heldItemId2, heldBlockLightValue2,
             gl_FragCoord.xy, frameCounter, skyRTVis, localLight
         );
@@ -84,7 +113,7 @@ void main() {
         irrad = evaluateVoxelColoredLighting(
             voxelAlbedoTex, voxelEmitTex, voxelIrradBTex,
             feetPos, cameraPosition, worldSurfN, worldGeoN,
-            matId == MAT_LEAVES, matLight.g, atm.skyZenith, atm.skyHorizon,
+            reducedBudget, matLight.g, atm.skyZenith, atm.skyHorizon,
             heldItemId, heldBlockLightValue, heldItemId2, heldBlockLightValue2,
             gl_FragCoord.xy, frameCounter, skyRTVis, localLight
         );

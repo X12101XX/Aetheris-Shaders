@@ -5,6 +5,7 @@ Static rows then isolate frame-dependent shadow and reflection sampling.
 """
 from array import array
 from pathlib import Path
+from struct import pack
 
 import moderngl
 
@@ -323,6 +324,92 @@ void main() {
     print("held light transmission: PASS")
 
 
+def check_partial_voxels(ctx):
+    """Check the same RGBA8 geometry in visibility, GI and reflection rays."""
+    source = "#version 330\n" + preprocess(str(ROOT / "lib/lighting/voxel.glsl"))
+    prog = ctx.program(vertex_shader=VERTEX, fragment_shader=source + """
+uniform sampler3D volume, emptyGrid;
+uniform vec3 start, finish;
+uniform int block;
+out vec4 result;
+void main() {
+    vec4 voxel, em;
+    classifyVoxelBlock(block, 15., vec3(.5), vec3(.5), voxel, em);
+    if (block == 10033) {
+        // Sample directly across the boundary, half a block from the emitter.
+        float dx = (gl_FragCoord.x - 1.) * .002;
+        vec3 probe = sampleVoxelColoredProbe(volume, emptyGrid, vec3(1.+dx, .5, .5), vec3(0));
+        result = vec4(probe.r, voxel.a, em.a, em.b);
+        return;
+    }
+    vec3 dir = normalize(finish - start);
+    bool sky;
+    vec3 trans;
+    vec4 first = texelFetch(volume, ivec3(start), 0);
+    traceVoxelHemisphereRay(volume, emptyGrid, emptyGrid, start, dir, 8, false,
+                            ivec3(0,1,0), first, sky, trans);
+    vec4 reflection = traceVoxelReflectionRay(volume, emptyGrid, emptyGrid, start, dir, 8);
+    vec3 vis = traceVoxelShadowRay(volume, start, finish, ivec3(finish));
+    result = vec4(voxel.a, vis.r, float(sky), 1.-reflection.a);
+}
+""")
+    target = ctx.simple_framebuffer((2, 1), dtype="f4")
+    target.use()
+    vao = ctx.vertex_array(prog, [])
+    empty = ctx.texture3d((128,)*3, 4, bytes(128**3 * 8), dtype="f2")
+    volume = ctx.texture3d((128,)*3, 4, bytes(128**3 * 4))
+    empty.use(1)
+    volume.use(0)
+    prog["emptyGrid"].value = 1
+    cell = (64, 64, 64, 1, 1, 1)
+
+    def test(block, start, finish, passes):
+        prog["block"].value = block
+        prog["start"].value = tuple(64 + v for v in start)
+        prog["finish"].value = tuple(64 + v for v in finish)
+        vao.render(vertices=3)
+        occ = array("f", target.read(components=4, dtype="f4"))[0]
+        volume.write(bytes((0, 0, 0, round(255 * occ))), viewport=cell)
+        vao.render(vertices=3)
+        data = array("f", target.read(components=4, dtype="f4"))
+        assert list(data[1:4]) == [float(passes)] * 3, (block, start, finish, data)
+
+    def across(block, x, y, passes):
+        test(block, (x, y, -1.), (x, y, 2.), passes)
+
+    for group in (10100, 10120, 10140, 10160):
+        for upper in (0, 1):
+            across(group + upper, .5, .25, upper)
+            across(group + upper, .5, .75, not upper)
+    for x in (.25, .75):
+        across(10106, x, .75, x > .5)
+        across(10109, x, .25, x < .5)
+        test(10102, (-1., .75, x), (2., .75, x), x > .5)
+    test(10106, (.75, .75, .5), (-1., .75, .5), False)
+    test(10106, (.75, .75, .5), (2., .75, .5), True)
+    for block in (10110, 10111, 10113):
+        across(block, .5, .4, False)
+        across(block, .1, .4, True)
+    across(10114, .5, .45, False)
+    across(10114, .5, .60, True)
+    across(10030, .5, .45, True)
+    across(10116, .5, .03, False)
+    across(10116, .5, .1, True)
+    across(10117, .5, .1, False)
+    across(10118, .5, .1, True)
+    across(0, .5, .75, False)
+    prog["block"].value = 10033
+    empty.write(pack("4e", .65, .65, .65, -.46), viewport=cell)
+    volume.write(bytes([255, 255, 255, 120]), viewport=cell)
+    vao.render(vertices=3)
+    data = array("f", target.read(components=4, dtype="f4"))
+    assert data[1] < .2 and 0 < data[2] < .5 and data[3] > 0, data
+    assert data[0] > 0 and abs(data[0] - data[4]) < .001, data
+    volume.release()
+    empty.release()
+    print("partial voxel shadows, GI, reflections and probe continuity: PASS")
+
+
 def check_transmission(ctx):
     source = "#version 330\n" + preprocess(str(ROOT / "lib/lighting/shadows.glsl"))
     prog = ctx.program(vertex_shader=VERTEX, fragment_shader=source + """
@@ -388,6 +475,7 @@ def main():
     check_projection(ctx)
     check_leaf_coverage(ctx)
     check_held_light(ctx)
+    check_partial_voxels(ctx)
     check_transmission(ctx)
     check_world_shadows(ctx)
     for quality in (2, 1, 3, 0):
