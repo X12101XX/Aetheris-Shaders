@@ -194,7 +194,7 @@ float cloudCells(vec2 uv, float radius) {
 
 // A single isolated formation per selected weather cell. Keep its entire
 // silhouette inside the cell so panning across a boundary cannot cut it off.
-vec4 specialCloud(vec2 p, AtmosphereParams a, vec3 lit, float warp) {
+vec4 lenticularCloud(vec2 p, AtmosphereParams a, vec3 lit, float warp) {
     vec2 cell = floor(p + 0.5);
     vec2 seed = hash22(cell + vec2(33.7, 15.2));
     vec2 q = p - cell - (seed - 0.5) * 0.24;
@@ -202,37 +202,26 @@ vec4 specialCloud(vec2 p, AtmosphereParams a, vec3 lit, float warp) {
     q.y += tilt * q.x;
     q *= mix(1.0, 1.32, seed.y);
     float choice = hash12(cell + vec2(62.4, 8.3));
-    if (choice > 0.61 || abs(q.x) > 0.37 || abs(q.y) > 0.25) return vec4(0.0);
+    if (choice >= 0.32 || abs(q.x) > 0.37 || abs(q.y) > 0.25) return vec4(0.0);
 
     float glow = 0.32 * a.dayFactor + a.sunsetFactor + 0.16 * a.nightFactor;
-    if (choice < 0.32) {
-        // Staggered lens caps, each with a cool belly and a sunlit lip.
-        vec4 stack = vec4(0.0);
-        for (int i = 0; i < 3; i++) {
-            float level = float(i);
-            vec2 uv = (q - vec2(0.017, 0.056) * (level - 1.0))
-                    / vec2(0.30 - 0.057 * level, 0.061 - level * 0.008);
-            uv.y += 0.22 * uv.x * uv.x + warp * 0.16;
-            float r = dot(uv,uv);
-            float mask = 1.0 - smoothstep(0.63, 1.08, r);
-            vec3 color = lit * (0.67 + 0.30 * smoothstep(-0.5,0.65,uv.y));
-            color += mix(vec3(0.32,0.46,1.0),vec3(1.0,0.54,0.27),level * 0.5)
-                   * glow * smoothstep(0.32,0.89,r);
-            stack.rgb = mix(stack.rgb, color, mask);
-            stack.a = max(stack.a, mask);
-        }
-        return vec4(stack.rgb, stack.a * 0.88);
+    // Staggered lens caps, each with a cool belly and a sunlit lip.
+    vec4 stack = vec4(0.0);
+    for (int i = 0; i < 3; i++) {
+        float level = float(i);
+        vec2 uv = (q - vec2(0.017, 0.056) * (level - 1.0))
+                / vec2(0.30 - 0.057 * level, 0.061 - level * 0.008);
+        uv.y += 0.22 * uv.x * uv.x + warp * 0.16;
+        float r = dot(uv,uv);
+        float mask = 1.0 - smoothstep(0.63, 1.08, r);
+        vec3 color = lit * (0.67 + 0.30 * smoothstep(-0.5,0.65,uv.y));
+        color += mix(vec3(0.32,0.46,1.0),vec3(1.0,0.54,0.27),level * 0.5)
+               * glow * smoothstep(0.32,0.89,r);
+        stack.rgb = mix(stack.rgb, color, mask);
+        stack.a = max(stack.a, mask);
     }
+    return vec4(stack.rgb, stack.a * 0.88);
 
-    // Fallstreak hole with a broken ice rim and wind-drawn virga in the opening.
-    vec2 uv = q / vec2(0.265,0.155);
-    float r = length(uv) + 0.15 * warp;
-    float rim = smoothstep(0.59,0.83,r) * (1.0 - smoothstep(0.86,1.23,r));
-    float tail = uv.x + 0.31 * uv.y + 0.18 * warp;
-    float wisps = smoothTexNoise2D(noisetex, vec2(tail * 26.0,uv.y * 2.2), float(noiseTextureResolution));
-    float virga = exp(-sq(tail * 3.6)) * (1.0 - smoothstep(0.29,0.84,r)) * wisps;
-    vec3 opal = 0.5 + 0.5 * cos(vec3(0.0,2.1,4.2) + 8.0*r + uv.x*2.0);
-    return vec4(lit * 0.74 + opal * glow * 1.35, rim * (0.53 + warp * 0.64) + virga * 0.64);
 }
 
 // Straight alpha here. Callers premultiply once when placing behind the volume.
@@ -295,7 +284,7 @@ vec4 evaluatePlanarClouds(vec3 dir, vec3 camPos, AtmosphereParams a, float time)
     float ns = rain * (0.83 + 0.16 * warp);
     vec3 col = fill * (0.73 - 0.21 * sheet) + light * (1.08 - 0.42 * ac) + rose;
     col = mix(col, fill * (0.45 + 0.23 * warp), rain);
-    vec4 rare = specialCloud(p * 0.87 + vec2(0.15,-0.46), a, fill * 0.61 + light + rose, warp);
+    vec4 rare = lenticularCloud(p * 0.87 + vec2(0.15,-0.46), a, fill * 0.61 + light + rose, warp);
     rare.a *= (1.0 - rain) * smoothstep(0.12, 0.36, dir.y);
     float ordinary = saturate(ac * 0.46 + sheet * 0.28 + ns) * (1.0 - rare.a);
     float alpha = ordinary + rare.a;
