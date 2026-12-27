@@ -24,7 +24,190 @@ struct AtmosphereParams {
     float nightFactor;   // 1 = deep night
     float rainFactor;
     float sunVisibility;
+#ifdef DIMENSION_NETHER
+    vec3 netherLavaGlow; // Altitude-modulated molten lava-sea upward bounce radiance
+    vec3 netherMistCol;  // 3D volumetric cavern mist base radiance
+    vec3 netherKeyCol;   // Sculptural primary cavern relief light
+    vec3 netherRimCol;   // Complementary fantasy cool/mystic rim fill
+    vec3 netherAuroraA;  // Lower ethereal sky veil / spore mist accent
+    vec3 netherAuroraB;  // Upper ethereal sky veil / astral accent
+    float netherSoulWeight;
+    float netherWarpedWeight;
+    float netherCrimsonWeight;
+    float netherBasaltWeight;
+    float netherWastesWeight;
+#endif
 };
+
+#ifdef DIMENSION_NETHER
+struct NetherMood {
+    vec3  zenith;
+    vec3  horizon;
+    vec3  mistCol;
+    vec3  lavaGlow;
+    vec3  ambientUpper;
+    vec3  ambientLower;
+    vec3  keyLightCol;
+    vec3  rimLightCol;
+    vec3  auroraA;
+    vec3  auroraB;
+    float wastesWeight;
+    float crimsonWeight;
+    float warpedWeight;
+    float soulWeight;
+    float basaltWeight;
+};
+
+// Smooth 5-biome fantasy Nether palette derived continuously from Minecraft's
+// biome-blended fogColor (zero seams at biome borders + graceful modded fallback):
+//   - Nether Wastes    (#330808): Ember Citadel (plum vault + molten amber-vermilion)
+//   - Crimson Forest   (#330303): Enchanted Scarlet Grove (ruby-rose mist + honey gold)
+//   - Warped Forest    (#1A051A): Astral Dreamwood (royal amethyst + bioluminescent aqua)
+//   - Soul Sand Valley (#1B4745): Ethereal Spirit Cavern (spectral aquamarine + sapphire)
+//   - Basalt Deltas    (#685F70): Volcanic Obsidian Cathedral (silver-ash + molten gold)
+NetherMood computeNetherMood(vec3 vanillaFogSrgb) {
+    float nb = float(NETHER_BRIGHTNESS);
+    NetherMood m;
+
+    // Default / Wastes palette ("Ember Citadel" — moody velvety shadows, vivid molten contrast)
+    vec3 wastesZenith   = vec3(0.055, 0.014, 0.028);
+    vec3 wastesHorizon  = vec3(0.165, 0.048, 0.026);
+    vec3 wastesMist     = vec3(0.145, 0.046, 0.030);
+    vec3 wastesLava     = vec3(1.28,  0.40,  0.085);
+    vec3 wastesAmbUp    = vec3(0.46,  0.27,  0.28);
+    vec3 wastesAmbLo    = vec3(0.76,  0.34,  0.17);
+    vec3 wastesKey      = vec3(0.74,  0.40,  0.24);
+    vec3 wastesRim      = vec3(0.32,  0.18,  0.48);
+    vec3 wastesAurA     = vec3(1.05,  0.38,  0.10);
+    vec3 wastesAurB     = vec3(0.78,  0.18,  0.34);
+
+    m.zenith        = wastesZenith  * nb;
+    m.horizon       = wastesHorizon * nb;
+    m.mistCol       = wastesMist    * nb;
+    m.lavaGlow      = wastesLava    * nb;
+    m.ambientUpper  = wastesAmbUp   * nb;
+    m.ambientLower  = wastesAmbLo   * nb;
+    m.keyLightCol   = wastesKey     * nb;
+    m.rimLightCol   = wastesRim     * nb;
+    m.auroraA       = wastesAurA    * nb;
+    m.auroraB       = wastesAurB    * nb;
+    m.wastesWeight  = 1.0;
+    m.crimsonWeight = 0.0;
+    m.warpedWeight  = 0.0;
+    m.soulWeight    = 0.0;
+    m.basaltWeight  = 0.0;
+
+#ifdef NETHER_BIOME_ATMOSPHERE
+    vec3 rawFog = max(vanillaFogSrgb, vec3(0.0001));
+    float maxC  = maxOf(rawFog);
+    if (maxC > 0.005) {
+        float minC = minOf(rawFog);
+        float sat  = (maxC - minC) / max(maxC, 0.001);
+        vec3  c    = rawFog / max(maxC, 0.001);
+
+        // Continuous, overlap-safe biome weights matching vanilla Minecraft Nether fog colors
+        float wBasalt  = smoothstep(0.45, 0.22, sat) * smoothstep(0.18, 0.32, maxC);
+        float wSoul    = smoothstep(0.56, 0.85, min(c.g, c.b)) * smoothstep(0.68, 0.45, c.r) * (1.0 - wBasalt);
+        float wWarped  = smoothstep(0.35, 0.80, min(c.r, c.b)) * smoothstep(0.50, 0.26, c.g) * (1.0 - wBasalt) * (1.0 - wSoul);
+        float wCrimson = smoothstep(0.80, 0.95, c.r) * smoothstep(0.135, 0.085, max(c.g, c.b)) * (1.0 - wBasalt) * (1.0 - wWarped);
+        float wWastes  = smoothstep(0.62, 0.90, c.r) * smoothstep(0.65, 0.22, c.b) * (1.0 - wCrimson) * (1.0 - wBasalt) * (1.0 - wSoul);
+
+        float knownSum = wWastes + wCrimson + wWarped + wSoul + wBasalt;
+        if (knownSum > 1.0) {
+            float invSum = 1.0 / knownSum;
+            wWastes  *= invSum;
+            wCrimson *= invSum;
+            wWarped  *= invSum;
+            wSoul    *= invSum;
+            wBasalt  *= invSum;
+            knownSum = 1.0;
+        }
+        float wCustom = saturate(1.0 - knownSum);
+
+        // Crimson Forest ("Enchanted Scarlet Grove")
+        vec3 crimZenith  = vec3(0.068, 0.011, 0.032);
+        vec3 crimHorizon = vec3(0.182, 0.032, 0.046);
+        vec3 crimMist    = vec3(0.165, 0.035, 0.052);
+        vec3 crimLava    = vec3(1.22,  0.34,  0.11);
+        vec3 crimAmbUp   = vec3(0.54,  0.24,  0.30);
+        vec3 crimAmbLo   = vec3(0.72,  0.30,  0.18);
+        vec3 crimKey     = vec3(0.78,  0.42,  0.22);
+        vec3 crimRim     = vec3(0.44,  0.13,  0.40);
+        vec3 crimAurA    = vec3(1.00,  0.22,  0.42);
+        vec3 crimAurB    = vec3(1.10,  0.56,  0.18);
+
+        // Warped Forest ("Astral Dreamwood")
+        vec3 warpZenith  = vec3(0.028, 0.014, 0.092);
+        vec3 warpHorizon = vec3(0.082, 0.036, 0.162);
+        vec3 warpMist    = vec3(0.064, 0.094, 0.165);
+        vec3 warpLava    = vec3(0.84,  0.28,  0.40);
+        vec3 warpAmbUp   = vec3(0.32,  0.44,  0.58);
+        vec3 warpAmbLo   = vec3(0.44,  0.26,  0.38);
+        vec3 warpKey     = vec3(0.30,  0.64,  0.62);
+        vec3 warpRim     = vec3(0.48,  0.18,  0.86);
+        vec3 warpAurA    = vec3(0.14,  1.02,  0.90);
+        vec3 warpAurB    = vec3(0.74,  0.26,  1.14);
+
+        // Soul Sand Valley ("Ethereal Spirit Cavern")
+        vec3 soulZenith  = vec3(0.012, 0.048, 0.078);
+        vec3 soulHorizon = vec3(0.042, 0.142, 0.168);
+        vec3 soulMist    = vec3(0.036, 0.132, 0.162);
+        vec3 soulLava    = vec3(0.72,  0.38,  0.22);
+        vec3 soulAmbUp   = vec3(0.28,  0.52,  0.60);
+        vec3 soulAmbLo   = vec3(0.38,  0.42,  0.44);
+        vec3 soulKey     = vec3(0.28,  0.60,  0.72);
+        vec3 soulRim     = vec3(0.18,  0.34,  0.76);
+        vec3 soulAurA    = vec3(0.12,  0.92,  1.12);
+        vec3 soulAurB    = vec3(0.32,  0.48,  1.18);
+
+        // Basalt Deltas ("Volcanic Obsidian Cathedral")
+        vec3 basZenith   = vec3(0.036, 0.032, 0.056);
+        vec3 basHorizon  = vec3(0.112, 0.098, 0.138);
+        vec3 basMist     = vec3(0.105, 0.094, 0.128);
+        vec3 basLava     = vec3(1.36,  0.46,  0.10);
+        vec3 basAmbUp    = vec3(0.42,  0.41,  0.50);
+        vec3 basAmbLo    = vec3(0.66,  0.34,  0.22);
+        vec3 basKey      = vec3(0.60,  0.56,  0.66);
+        vec3 basRim      = vec3(0.62,  0.26,  0.12);
+        vec3 basAurA     = vec3(0.54,  0.46,  0.78);
+        vec3 basAurB     = vec3(1.10,  0.44,  0.12);
+
+        // Graceful hue-preserving custom/modded Nether biome bridge
+        vec3 softChroma = mix(vec3(0.45), c, 0.68);
+        vec3 custLin    = safePow(max(softChroma, vec3(0.02)), vec3(1.65));
+        vec3 custNorm   = custLin / max(luminance(custLin), 0.18);
+        vec3 custZenith  = custNorm * 0.038;
+        vec3 custHorizon = custNorm * 0.108;
+        vec3 custMist    = custNorm * 0.100;
+        vec3 custLava    = mix(wastesLava, custNorm * 0.72, 0.35);
+        vec3 custAmbUp   = mix(vec3(0.42), custNorm * 0.52, 0.55);
+        vec3 custAmbLo   = mix(wastesAmbLo, custNorm * 0.52, 0.35);
+        vec3 custKey     = mix(vec3(0.58), custNorm * 0.60, 0.45);
+        vec3 custRim     = mix(wastesRim, custNorm * 0.46, 0.50);
+        vec3 custAurA    = custNorm * 0.86;
+        vec3 custAurB    = mix(wastesAurB, custNorm * 0.80, 0.55);
+
+        m.zenith       = (wastesZenith  * wWastes + crimZenith  * wCrimson + warpZenith  * wWarped + soulZenith  * wSoul + basZenith  * wBasalt + custZenith  * wCustom) * nb;
+        m.horizon      = (wastesHorizon * wWastes + crimHorizon * wCrimson + warpHorizon * wWarped + soulHorizon * wSoul + basHorizon * wBasalt + custHorizon * wCustom) * nb;
+        m.mistCol      = (wastesMist    * wWastes + crimMist    * wCrimson + warpMist    * wWarped + soulMist    * wSoul + basMist    * wBasalt + custMist    * wCustom) * nb;
+        m.lavaGlow     = (wastesLava    * wWastes + crimLava    * wCrimson + warpLava    * wWarped + soulLava    * wSoul + basLava    * wBasalt + custLava    * wCustom) * nb;
+        m.ambientUpper = (wastesAmbUp   * wWastes + crimAmbUp   * wCrimson + warpAmbUp   * wWarped + soulAmbUp   * wSoul + basAmbUp   * wBasalt + custAmbUp   * wCustom) * nb;
+        m.ambientLower = (wastesAmbLo   * wWastes + crimAmbLo   * wCrimson + warpAmbLo   * wWarped + soulAmbLo   * wSoul + basAmbLo   * wBasalt + custAmbLo   * wCustom) * nb;
+        m.keyLightCol  = (wastesKey     * wWastes + crimKey     * wCrimson + warpKey     * wWarped + soulKey     * wSoul + basKey     * wBasalt + custKey     * wCustom) * nb;
+        m.rimLightCol  = (wastesRim     * wWastes + crimRim     * wCrimson + warpRim     * wWarped + soulRim     * wSoul + basRim     * wBasalt + custRim     * wCustom) * nb;
+        m.auroraA      = (wastesAurA    * wWastes + crimAurA    * wCrimson + warpAurA    * wWarped + soulAurA    * wSoul + basAurA    * wBasalt + custAurA    * wCustom) * nb;
+        m.auroraB      = (wastesAurB    * wWastes + crimAurB    * wCrimson + warpAurB    * wWarped + soulAurB    * wSoul + basAurB    * wBasalt + custAurB    * wCustom) * nb;
+
+        m.wastesWeight  = wWastes;
+        m.crimsonWeight = wCrimson;
+        m.warpedWeight  = wWarped;
+        m.soulWeight    = wSoul;
+        m.basaltWeight  = wBasalt;
+    }
+#endif
+    return m;
+}
+#endif
 
 // Iconic eye-level direction for the End Gargantua Black Hole (~24 deg elevation,
 // looming majestically behind the Obsidian Pillars from the End spawn platform)
@@ -40,18 +223,29 @@ AtmosphereParams computeAtmosphereParams(vec3 sunWorldDir, vec3 moonWorldDir, fl
 
 #ifdef DIMENSION_NETHER
     float nb = float(NETHER_BRIGHTNESS);
-    a.lightDir      = safeNormalize(vec3(0.58, 0.62, 0.53));
+    a.lightDir      = safeNormalize(vec3(0.56, 0.68, 0.48));
     a.directColor   = vec3(0.0);
-    a.skyZenith     = vec3(0.11, 0.044, 0.028) * nb;
-    a.skyHorizon    = vec3(0.25, 0.105, 0.056) * nb;
-    a.skySunsetTint = vec3(0.74, 0.25, 0.08) * nb;
-    a.ambientSky    = vec3(1.42, 1.05, 0.88) * nb;
-    a.ambientGround = vec3(1.98, 1.18, 0.74) * nb;
-    a.fogColor      = vec3(0.145, 0.058, 0.035) * nb;
+    a.skyZenith     = vec3(0.055, 0.014, 0.028) * nb;
+    a.skyHorizon    = vec3(0.165, 0.048, 0.026) * nb;
+    a.skySunsetTint = vec3(0.74, 0.24, 0.06) * nb;
+    a.ambientSky    = vec3(0.46, 0.27, 0.28) * nb;
+    a.ambientGround = vec3(0.76, 0.34, 0.17) * nb;
+    a.fogColor      = vec3(0.145, 0.046, 0.030) * nb;
     a.dayFactor     = 0.0;
     a.sunsetFactor  = 0.0;
     a.nightFactor   = 1.0;
     a.sunVisibility = 0.0;
+    a.netherLavaGlow      = vec3(1.28, 0.40, 0.085) * nb;
+    a.netherMistCol       = vec3(0.145, 0.046, 0.030) * nb;
+    a.netherKeyCol        = vec3(0.74, 0.40, 0.24) * nb;
+    a.netherRimCol        = vec3(0.32, 0.18, 0.48) * nb;
+    a.netherAuroraA       = vec3(1.05, 0.38, 0.10) * nb;
+    a.netherAuroraB       = vec3(0.78, 0.18, 0.34) * nb;
+    a.netherSoulWeight    = 0.0;
+    a.netherWarpedWeight  = 0.0;
+    a.netherCrimsonWeight = 0.0;
+    a.netherBasaltWeight  = 0.0;
+    a.netherWastesWeight  = 1.0;
     return a;
 #elif defined(DIMENSION_END)
     float eb = float(END_BRIGHTNESS);
@@ -106,23 +300,23 @@ AtmosphereParams computeAtmosphereParams(vec3 sunWorldDir, vec3 moonWorldDir, fl
     a.skyHorizon = mix(horizon, rainHorizon, a.rainFactor * 0.84);
     a.skySunsetTint = mix(vec3(1.48, 0.58, 0.19), vec3(1.28, 0.38, 0.25), smoothstep(0.06, -0.06, sunY)) * a.sunsetFactor;
 
-    // Direct Sun / Moon Radiance (both fade cleanly to 0 at horizon so the sun<->moon shadow switch is seamless)
-    vec3 noonSunColor   = vec3(1.00, 0.95, 0.86) * 4.35;
-    vec3 sunsetSunColor = vec3(1.00, 0.48, 0.19) * 3.35;
+    // Direct Sun / Moon Radiance (crisp sunlit punch against deep shadows for RT GI & colored lights!)
+    vec3 noonSunColor   = vec3(1.00, 0.95, 0.86) * 3.95;
+    vec3 sunsetSunColor = vec3(1.00, 0.48, 0.19) * 3.15;
     vec3 sunRadiance    = mix(sunsetSunColor, noonSunColor, smoothstep(0.02, 0.32, sunY));
     sunRadiance        *= smoothstep(0.0, 0.08, sunY);
     sunRadiance        *= mix(1.0, 0.24, a.rainFactor) * mix(1.0, 0.58, thunderStrength);
 
-    vec3 moonRadiance = vec3(0.48, 0.68, 1.00) * 0.86 * smoothstep(0.0, 0.12, a.moonDir.y);
+    vec3 moonRadiance = vec3(0.46, 0.66, 1.00) * 0.58 * smoothstep(0.0, 0.12, a.moonDir.y);
     moonRadiance     *= mix(1.0, 0.28, a.rainFactor);
 
     a.directColor = useSun ? sunRadiance : moonRadiance;
 
-    // Ambient hemispherical sky + warm sunlit ground bounce
-    a.ambientSky = mix(a.skyZenith, a.skyHorizon, 0.55) * mix(0.62, 0.86, a.dayFactor);
-    a.ambientSky += vec3(0.065, 0.095, 0.165) * a.nightFactor * mix(1.0, 0.65, a.rainFactor);
-    a.ambientGround = mix(vec3(0.045, 0.062, 0.100), vec3(0.30, 0.27, 0.22), a.dayFactor);
-    a.ambientGround = mix(a.ambientGround, vec3(0.28, 0.15, 0.09), a.sunsetFactor * 0.52);
+    // Grounded hemispherical sky + ground bounce (keeps shadows deep so RT GI & colored lights pop!)
+    a.ambientSky = mix(a.skyZenith, a.skyHorizon, 0.46) * mix(0.30, 0.50, a.dayFactor);
+    a.ambientSky += vec3(0.026, 0.044, 0.084) * a.nightFactor * mix(1.0, 0.65, a.rainFactor);
+    a.ambientGround = mix(vec3(0.015, 0.022, 0.040), vec3(0.145, 0.130, 0.105), a.dayFactor);
+    a.ambientGround = mix(a.ambientGround, vec3(0.155, 0.082, 0.048), a.sunsetFactor * 0.52);
     a.ambientGround *= mix(1.0, 0.62, a.rainFactor);
 
     // Atmospheric fog base color
@@ -132,37 +326,29 @@ AtmosphereParams computeAtmosphereParams(vec3 sunWorldDir, vec3 moonWorldDir, fl
 }
 
 // ------------------------------------------------------------------------------
-// Nether Biome Atmospheric Mood (incorporates vanilla biome fogColor hue safely)
-// No-op outside DIMENSION_NETHER; preserves comfortable brightness across all
-// 5 Nether biomes (Wastes, Crimson Forest, Warped Forest, Soul Valley, Basalt)
+// Nether Biome Atmospheric Mood (5-Biome Fantasy Atmosphere synced with fogColor)
+// No-op outside DIMENSION_NETHER; preserves rich readability across all biomes
 // ------------------------------------------------------------------------------
 AtmosphereParams applyNetherBiomeMood(AtmosphereParams a, vec3 vanillaFogSrgb) {
 #ifdef DIMENSION_NETHER
-    float nb = float(NETHER_BRIGHTNESS);
-    vec3 rawFog = max(vanillaFogSrgb, vec3(0.001));
-    float maxCh = maxOf(rawFog);
-    if (maxCh > 0.005) {
-        // Extract normalized chromaticity (peak = 1.0) so dark vanilla fogs don't crush brightness
-        vec3 chroma = rawFog / max(maxCh, 0.02);
-
-        // Balanced ambient hue preserves color readability on every block type
-        vec3 softChroma = mix(vec3(0.68), chroma, 0.50);
-        vec3 biomeLin   = pow(max(softChroma, vec3(0.01)), vec3(1.4));
-        vec3 biomeNorm  = biomeLin / max(luminance(biomeLin), 0.18);
-
-        // Upper cavern glow embraces biome identity while magma floor bounce stays warm
-        a.ambientSky    *= mix(vec3(1.0), biomeNorm, 0.54);
-        a.ambientGround *= mix(vec3(1.0), biomeNorm, 0.22);
-
-        // Richer luminous atmospheric hue for cavern fog & horizon glow
-        vec3 fogChroma = pow(max(mix(vec3(0.32), chroma, 0.72), vec3(0.01)), vec3(1.85));
-        vec3 fogNorm   = fogChroma / max(luminance(fogChroma), 0.12);
-        vec3 baseVolc  = vec3(1.75, 0.72, 0.44);
-
-        a.fogColor   = 0.082 * mix(baseVolc, fogNorm, 0.72) * nb;
-        a.skyHorizon = 0.145 * mix(baseVolc, fogNorm, 0.68) * nb;
-        a.skyZenith  = 0.062 * mix(baseVolc * vec3(0.95, 0.80, 0.85), fogNorm, 0.65) * nb;
-    }
+    NetherMood nm = computeNetherMood(vanillaFogSrgb);
+    a.skyZenith           = nm.zenith;
+    a.skyHorizon          = nm.horizon;
+    a.skySunsetTint       = nm.lavaGlow * 0.58;
+    a.ambientSky          = nm.ambientUpper;
+    a.ambientGround       = nm.ambientLower;
+    a.fogColor            = nm.mistCol;
+    a.netherLavaGlow      = nm.lavaGlow;
+    a.netherMistCol       = nm.mistCol;
+    a.netherKeyCol        = nm.keyLightCol;
+    a.netherRimCol        = nm.rimLightCol;
+    a.netherAuroraA       = nm.auroraA;
+    a.netherAuroraB       = nm.auroraB;
+    a.netherSoulWeight    = nm.soulWeight;
+    a.netherWarpedWeight  = nm.warpedWeight;
+    a.netherCrimsonWeight = nm.crimsonWeight;
+    a.netherBasaltWeight  = nm.basaltWeight;
+    a.netherWastesWeight  = nm.wastesWeight;
 #endif
     return a;
 }
@@ -282,13 +468,75 @@ vec3 computeSkyColor(vec3 worldDir, AtmosphereParams a, float time, int moonPhas
     vec3 dir = safeNormalize(worldDir);
 
 #ifdef DIMENSION_NETHER
-    float y = saturate(dir.y * 0.5 + 0.5);
-    vec3 netherSky = mix(a.skyHorizon, a.skyZenith, smoothstep(0.18, 0.92, y));
-    // Warm magma-sea radiance & rising glowing volcanic ember wisps
-    float lowerGlow = exp(-max(dir.y + 0.15, 0.0) * 4.0);
-    netherSky += a.skySunsetTint * lowerGlow * 0.28;
-    float embers = fbm3D(dir * 4.4 + vec3(0.0, -time * 0.055, 0.0), 3);
-    netherSky += a.skySunsetTint * smoothstep(0.50, 0.84, embers) * 0.28;
+    float nb = float(NETHER_BRIGHTNESS);
+    float up = saturate(dir.y);
+    // Exact seamless horizon match at dir.y == 0 (dissolves distant caverns & Nether roof seamlessly!)
+    vec3 netherSky = mix(a.skyHorizon, a.skyZenith, safePow(up, 0.68));
+
+    // Below horizon: continuous molten lava-sea reflection glow for open lava vistas & cliffs
+    float belowMix = smoothstep(0.0, -0.48, dir.y);
+    vec3 lowerSeaCol = mix(a.skyHorizon * 0.88, a.netherLavaGlow * 0.24 + a.skyHorizon * 0.36, 0.78);
+    netherSky = mix(netherSky, lowerSeaCol, belowMix);
+
+    // Subtle warm/biome horizon luminance ribbon right along the distant cavern skyline
+    float horizBelt = exp(-abs(dir.y) * 5.2);
+    float azWave = 0.78 + 0.22 * sin(dir.x * 2.6 + dir.z * 2.1);
+    netherSky += a.netherLavaGlow * horizBelt * azWave * (0.085 * mix(1.0, 0.45, a.netherSoulWeight + a.netherWarpedWeight * 0.6));
+
+    // Swirling Fantasy Volcanic Ember Clouds & Spore Canopy across upper vault / Nether Roof
+    if (dir.y > 0.01) {
+        float t = mod(time, 3600.0);
+        vec2 domeUV = dir.xz / (dir.y + 0.36);
+        float warp  = fbm2D(domeUV * 1.15 + vec2(t * 0.014, -t * 0.010), 3);
+        float cloud = fbm2D(domeUV * 2.10 + vec2(warp * 1.15 - t * 0.018, warp * 0.90 + t * 0.012), 4);
+        float wisp  = smoothstep(0.36, 0.84, cloud);
+        float rim   = safePow(saturate(1.0 - abs(cloud * 2.0 - 1.0)), 2.4);
+        float domeMask = smoothstep(0.01, 0.28, dir.y);
+
+        vec3 cloudBase = mix(a.skyZenith * 0.65, a.skyHorizon * 1.18, wisp);
+        vec3 underGlow = mix(a.netherLavaGlow * 0.22, a.netherAuroraA * 0.26, saturate(a.netherWarpedWeight + a.netherSoulWeight));
+        netherSky = mix(netherSky, cloudBase, wisp * 0.42 * domeMask);
+        netherSky += underGlow * rim * 0.45 * domeMask;
+
+#ifdef NETHER_BIOLUMINESCENCE
+        // Ethereal Fantasy Nether Sky Veils (Astral Curtains in Warped/Soul, Ember Ribbons in Wastes/Crimson/Basalt)
+        if (dir.y > 0.04) {
+            vec2 p = dir.xz / (dir.y + 0.28);
+            vec3 veil = vec3(0.0);
+            for (int i = 0; i < 4; i++) {
+                float fi = float(i) * 0.25;
+                vec2 q = p * (1.15 + fi * 0.36);
+                float wave   = sin(q.x * 1.65 + t * 0.14 + cos(q.y * 1.25 - t * 0.10) * 1.35);
+                float ribbon = exp(-abs(q.y * 0.68 + wave * 0.84 - 0.42) * 3.6);
+                float rays   = 0.48 + 0.52 * sin(q.x * 13.0 + wave * 4.5 + t * 0.52 + fi * 2.6);
+                float n      = valueNoise2D(q * 2.0 + vec2(t * 0.06, -t * 0.04));
+                float dens   = ribbon * rays * smoothstep(0.28, 0.85, n);
+                vec3 vCol    = mix(a.netherAuroraA, a.netherAuroraB, fi);
+                veil += vCol * dens * (1.0 - fi * 0.36);
+            }
+            float veilMask = smoothstep(0.04, 0.28, dir.y) * smoothstep(0.96, 0.35, dir.y);
+            // Extra enchanting prominence in Warped Forest & Soul Sand Valley; subtle atmospheric ribbons elsewhere
+            float veilGain = mix(0.075, 0.155, saturate(a.netherWarpedWeight + a.netherSoulWeight * 0.92 + a.netherCrimsonWeight * 0.35));
+            netherSky += veil * veilGain * veilMask;
+        }
+
+        // Delicate twinkling high-vault glowing ember sparks & astral spores (visible on Nether Roof & open caverns)
+        if (includeCelestials && dir.y > 0.06) {
+            vec2 sparkUV = dir.xz / (dir.y + 0.42) + vec2(0.0, -t * 0.012);
+            vec2 cell = floor(sparkUV * 95.0);
+            vec2 f    = fract(sparkUV * 95.0) - 0.5;
+            vec2 jit  = (hash22(cell + 13.7) - 0.5) * 0.60;
+            float h   = hash12(cell + 47.3);
+            if (h > 0.982) {
+                float d  = length(f - jit);
+                float tw = 0.62 + 0.38 * sin(t * (2.2 + fract(h * 53.0) * 3.6) + h * 110.0);
+                float core = exp(-d * d * 170.0) * smoothstep(0.982, 0.999, h) * tw;
+                vec3 sCol = mix(a.netherAuroraA, a.netherAuroraB, fract(h * 29.1));
+                netherSky += sCol * core * 1.35 * smoothstep(0.06, 0.30, dir.y);
+            }
+        }
+#endif
+    }
     return max(netherSky, vec3(0.0));
 #elif defined(DIMENSION_END)
     float eb = float(END_BRIGHTNESS);

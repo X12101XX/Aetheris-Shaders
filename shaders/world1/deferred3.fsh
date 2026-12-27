@@ -1,3 +1,3 @@
 #version 330 compatibility
 /* RENDERTARGETS: 0 */
-#include "/program/vanilla/basic_fsh.glsl"
+#include "/program/vanilla/deferred2_fsh.glsl"

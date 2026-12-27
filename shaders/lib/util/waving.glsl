@@ -15,7 +15,12 @@ vec3 computeWindOffset(vec3 worldPos, int blockId, bool isUpperVertex, float tim
     // All spatial frequencies below are exact multiples of 0.05 -> continuous wrap!
     vec3 wp = mod(worldPos, 20.0 * TAU);
     float ft = mod(time, 3600.0);
+#ifdef DIMENSION_NETHER
+    // Gentle convective cavern thermal updraft sways Crimson/Warped roots, sprouts & vines despite skylight == 0
+    float skyFactor = 0.72;
+#else
     float skyFactor = smoothstep(0.15, 0.9, skylight);
+#endif
 
 #ifdef FIRE_EFFECTS
     // Organic turbulent rising flame dance (works indoors, in Nether, and in The End!)

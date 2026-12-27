@@ -48,14 +48,14 @@ void main() {
     float blockLight = safePow(lmcoord.x, 2.0);
 
 #ifdef DIMENSION_NETHER
-    float soulBiomeMask = smoothstep(0.04, 0.14, min(fogColor.g, fogColor.b) - fogColor.r);
     vec3 warmTorch = mix(vec3(1.0, 0.72, 0.42), vec3(1.0, 0.54, 0.20), clamp(BLOCKLIGHT_WARMTH * 0.65, 0.0, 1.0));
-    vec3 torchCol = mix(warmTorch, vec3(0.14, 0.92, 1.45), soulBiomeMask * 0.88) * 2.2;
-    float ndKey = saturate(dot(worldN, atm.lightDir) * 0.60 + 0.40);
-    vec3 lighting = (hemi * 0.80 + atm.ambientSky * 0.68 * ndKey) * INV_PI
+    vec3 torchCol = mix(warmTorch, vec3(0.58, 0.88, 1.12), atm.netherSoulWeight * 0.16) * 2.2;
+    float ndKey = saturate(dot(worldN, atm.lightDir) * 0.65 + 0.35);
+    float ndRim = saturate(dot(worldN, safeNormalize(vec3(-0.62, 0.36, -0.70))) * 0.65 + 0.35);
+    vec3 lighting = (hemi * 0.78 + atm.netherKeyCol * 0.68 * ndKey + atm.netherRimCol * 0.32 * ndRim) * INV_PI
                   + torchCol * blockLight
-                  + vec3(0.045) * float(NETHER_BRIGHTNESS);
-    vec3 rimEnv = atm.ambientSky * 0.16;
+                  + vec3(0.020) * float(NETHER_BRIGHTNESS);
+    vec3 rimEnv = mix(atm.netherRimCol, atm.netherKeyCol, 0.5) * 0.28 + atm.netherLavaGlow * 0.14;
 #elif defined(DIMENSION_END)
     vec3 torchCol = mix(vec3(1.0, 0.90, 0.80), vec3(0.96, 0.74, 0.58), clamp(BLOCKLIGHT_WARMTH * 0.50, 0.0, 1.0)) * 2.2;
     float ndl = saturate(dot(worldN, atm.lightDir) * 0.75 + 0.25);
@@ -72,7 +72,7 @@ void main() {
     float ndl = saturate(dot(worldN, atm.lightDir));
     vec3 lighting = (hemi + atm.directColor * ndl * 0.78) * (skyVis * INV_PI)
                   + torchCol * blockLight
-                  + vec3(0.055);
+                  + vec3(0.020);
     vec3 rimEnv = atm.ambientSky * skyVis * 0.42 + vec3(0.03);
 #endif
 

@@ -14,6 +14,8 @@ const int shadowcolor0Format = RGBA8;
 const int shadowcolor1Format = RGBA16F;
 */
 const bool colortex4Clear = false;
+const bool colortex6MipmapEnabled = true;
+const bool colortex7MipmapEnabled = true;
 const bool colortex8Clear = false;
 
 #define DIMENSION_OVERWORLD
