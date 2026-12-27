@@ -42,9 +42,9 @@ option.LIGHTNING_EFFECTS = 闪电等离子辉光与雷暴闪光
 option.LIGHTNING_EFFECTS.comment = 为闪电赋予高能蓝白电弧 HDR 泛光，并在雷击瞬间照亮周围地形、水洼、风暴云与体积雾。
 
 option.VOLUMETRIC_CLOUDS = 3D 立体体积云
-option.VOLUMETRIC_CLOUDS.comment = 真正的 3D 光线步进积云与多重散射光照，可与高空平面云同时共存。
-option.PLANAR_CLOUDS = 高空平面卷云
-option.PLANAR_CLOUDS.comment = 轻盈飘逸的高空平面卷云/层云，可与 3D 体积云同时开启或单独使用。
+option.VOLUMETRIC_CLOUDS.comment = 体积层云、积云和雷暴云，支持多重散射与云内闪光。
+option.PLANAR_CLOUDS = 中高空平面云
+option.PLANAR_CLOUDS.comment = 中层云幕、鱼鳞云、卷云、日月晕和虹彩夜光效果。可单独开启。
 option.CLOUD_QUALITY = 体积云精细度
 value.CLOUD_QUALITY.1 = 流畅
 value.CLOUD_QUALITY.2 = 高清

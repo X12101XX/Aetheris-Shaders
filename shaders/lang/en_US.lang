@@ -42,9 +42,9 @@ option.LIGHTNING_EFFECTS = Lightning Plasma Glow & Flash
 option.LIGHTNING_EFFECTS.comment = Gives lightning bolts blazing electric blue-white HDR bloom and dynamic thunderstorm flash illumination on terrain, clouds, and fog.
 
 option.VOLUMETRIC_CLOUDS = 3D Volumetric Clouds
-option.VOLUMETRIC_CLOUDS.comment = True 3D raymarched cumulus clouds with multi-scattering lighting. Coexists with Planar Clouds.
-option.PLANAR_CLOUDS = High-Altitude Planar Clouds
-option.PLANAR_CLOUDS.comment = High-altitude wispy cirrus & stratus cloud layer. Can coexist with 3D Volumetric Clouds or run standalone.
+option.VOLUMETRIC_CLOUDS.comment = Raymarched stratus, cumulus and storm clouds with multiple scattering.
+option.PLANAR_CLOUDS = Mid & High Clouds
+option.PLANAR_CLOUDS.comment = Layered sheets, rippled cloudlets, cirrus, halos and twilight iridescence. Works independently.
 option.CLOUD_QUALITY = Volumetric Cloud Quality
 value.CLOUD_QUALITY.1 = Fast
 value.CLOUD_QUALITY.2 = High

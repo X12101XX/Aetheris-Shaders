@@ -325,15 +325,22 @@ void main() {
     // Deep Swirling Multi-Octave Dimensional Nether Portal Vortex
     bool isPortal = (matId == MAT_EMISSIVE_MAGIC);
     if (isPortal) {
-        vec2 pUV = (abs(worldGeoN.x) > 0.5 ? worldPos.zy : worldPos.xy) * 0.85;
-        float pt = mod(frameTimeCounter, 3600.0) * 0.75;
-        float warp1 = fbm2D(pUV * 1.45 + vec2(pt * 0.45, -pt * 0.65), 3);
-        float warp2 = fbm2D(pUV * 2.75 + vec2(warp1 * 1.35 - pt * 0.55, warp1 * 1.15 + pt * 0.40), 3);
-        float ribbon = safePow(saturate(1.0 - abs(warp2 * 2.0 - 1.0)), 2.8);
-        float energy = smoothstep(0.28, 0.86, warp1 * 0.55 + warp2 * 0.45);
-        float pulse  = 0.88 + 0.14 * sin(pt * 3.8 + warp1 * 6.0);
+        vec3 localPos = mod(cameraPosition, 256.0) + frontFeet;
+        vec2 uv = abs(worldGeoN.x) > 0.5 ? localPos.zy : localPos.xy;
+        float pt = frameTimeCounter;
+        vec2 flow = vec2(gradientNoise2D(uv + vec2(0.09, -0.16) * pt),
+                         gradientNoise2D(uv + vec2(42.3, 7.1) - vec2(0.13, 0.08) * pt));
+        // Integer octave transforms preserve the lattice period across origin shifts.
+        vec2 q = uv + flow * 0.32 + vec2(0.04, -0.21) * pt;
+        float mist = gradientNoise2D(q + 13.7);
+        float plume = gradientNoise2D(mat2(2,-1,1,2) * q + 57.2);
+        float dust = gradientNoise2D(mat2(3,4,-4,3) * q - 21.4);
+        float field = mist + plume * 0.48 + dust * 0.20;
+        float energy = smoothstep(-0.46, 0.49, field);
+        float core = smoothstep(0.12, 0.62, field);
+        float pulse = 0.94 + 0.06 * sin(pt * 1.6);
 
-        vec2 pRefract = clamp(texcoord + vec2(warp1 - 0.5, warp2 - 0.5) * 0.018, vec2(0.002), vec2(0.998));
+        vec2 pRefract = clamp(texcoord + flow * 0.009, vec2(0.002), vec2(0.998));
         float pBackD = texture(depthtex1, pRefract).r;
         if (pBackD > frontDepth + 0.0001 && !isHandDepth(pBackD)) {
             transmitted = texture(colortex0, pRefract).rgb * vec3(0.72, 0.42, 0.95);
@@ -341,9 +348,9 @@ void main() {
 
         vec3 deepVoid   = vec3(0.055, 0.008, 0.16);
         vec3 vortexGlow = mix(vec3(0.42, 0.06, 0.88), vec3(1.15, 0.22, 1.35), energy);
-        vec3 plasmaCore = vec3(1.45, 0.52, 1.75) * ribbon;
+        vec3 plasmaCore = vec3(1.45, 0.52, 1.75) * core;
         vec3 portalCol  = mix(deepVoid, vortexGlow, energy * 0.82) + plasmaCore * 1.35;
-        float texDetail = mix(0.65, 1.35, saturate(maxOf(tint) * 1.2));
+        float texDetail = mix(0.88, 1.10, saturate(maxOf(tint) * 1.2));
         surfaceCol = portalCol * texDetail * pulse * (1.85 * EMISSIVE_INTENSITY);
     }
 
