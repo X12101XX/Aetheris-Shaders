@@ -73,8 +73,10 @@ vec2 shadowReceiverGradient(vec3 worldGeoNormal, vec2 uv, float distortFactor,
 
 // Water, ice and glass receive the opaque shadow map only. Sampling the
 // translucent depth here would let the receiver shadow itself.
-float sampleTranslucentShadow(sampler2D opaqueDepth, vec3 feetPos, vec3 geoN,
-                              mat4 shadowMV, mat4 shadowProj) {
+float sampleTranslucentShadow(sampler2D opaqueDepth, sampler2D casterData,
+                              vec3 feetPos, vec3 geoN, mat4 shadowMV, mat4 shadowProj,
+                              bool trackPlayer, out float playerOcclusion) {
+    playerOcclusion = 0.0;
 #ifdef DIMENSION_NETHER
     return 0.0;
 #else
@@ -114,6 +116,7 @@ float sampleTranslucentShadow(sampler2D opaqueDepth, vec3 feetPos, vec3 geoN,
     int extent = min(RADIUS, int(ceil(radius - 0.5)));
     vec2 weight = vec2(0.0);
     vec2 blocked = vec2(0.0);
+    vec2 player = vec2(0.0);
     float depthSum = 0.0;
     for (int y = -extent; y <= extent; ++y) {
         for (int x = -extent; x <= extent; ++x) {
@@ -127,19 +130,47 @@ float sampleTranslucentShadow(sampler2D opaqueDepth, vec3 feetPos, vec3 geoN,
             vec2 w = 1.0 - smoothstep(vec2(0.0), vec2(0.48, 1.0), vec2(r2));
             weight += w;
             blocked += w * step(0.0, gap);
+            // shadowcolor1.a is zero only for players. Keep their contribution
+            // separate from static casters even in an overlapping penumbra.
+            if (trackPlayer && gap >= 0.0 && texelFetch(casterData, pixel, 0).a < 0.5)
+                player += w;
             depthSum += w.y * max(gap, 0.0);
         }
     }
     vec2 coverage = blocked / weight;
 #if SHADOW_QUALITY == 1
-    float visibility = 1.0 - coverage.y;
+    float softness = 1.0;
 #else
     float separation = depthSum / (max(blocked.y, 1e-5) * depthPerBlock);
-    float visibility = 1.0 - mix(coverage.x, coverage.y, smoothstep(0.02, 0.85, separation));
+    float softness = smoothstep(0.02, 0.85, separation);
 #endif
+    float visibility = 1.0 - mix(coverage.x, coverage.y, softness);
+    vec2 playerCoverage = player / weight;
+    playerOcclusion = fade * mix(playerCoverage.x, playerCoverage.y, softness);
 #endif
     return mix(1.0, visibility, fade);
 #endif
+}
+
+// A player sliding over level ice carries their shadow horizontally. Project
+// the same player-relative point with the previous view, retaining vertical
+// camera motion so the sample remains on the ice plane. History is unjittered.
+float stabilizeIceShadow(sampler2D history, vec3 feetPos, vec3 cameraDelta,
+                         float current, mat4 previousMV, mat4 previousProj) {
+    if (current <= 0.0 || current >= 0.9999 || dot(cameraDelta, cameraDelta) > 0.25) return current;
+    vec3 anchor = feetPos + vec3(0.0, cameraDelta.y, 0.0);
+    vec4 clip = previousProj * (previousMV * vec4(anchor, 1.0));
+    if (clip.w <= 0.0) return current;
+    vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+    if (any(lessThan(uv, vec2(0.001))) || any(greaterThan(uv, vec2(0.999)))) return current;
+
+    float old = 1.0 - textureLod(history, uv, 0.0).a;
+    if (!(old > 0.0 && old <= 1.0)) return current;
+    // Reject occlusion changes from limb movement, camera cuts or steps.
+    float trust = 1.0 - smoothstep(0.18, 0.45, abs(old - current));
+    trust *= 1.0 - smoothstep(0.015, 0.10, abs(cameraDelta.y));
+    trust *= 1.0 - smoothstep(6.0, 12.0, length(feetPos));
+    return mix(current, old, 0.82 * trust);
 }
 
 // Evaluate single shadow tap (opaque depth + independent stained-glass / water-caustics translucency)

@@ -50,11 +50,13 @@ layout(location = 0) out vec4 outColor;
 // ------------------------------------------------------------------------------
 // World-Space Convective Thermal Heat-Shimmer Refraction (Fire, Soul Fire & Lava)
 // ------------------------------------------------------------------------------
-vec3 sampleHeatDistortedScene(vec2 uv, float centerDepth, bool isSky, bool isHand) {
+vec3 sampleHeatDistortedScene(vec2 uv, float centerDepth, bool isSky, bool isHand, out float playerVis) {
+    vec4 scene = texture(colortex0, uv);
+    playerVis = scene.a;
 #ifndef HEAT_DISTORTION
-    return texture(colortex0, uv).rgb;
+    return scene.rgb;
 #else
-    vec3 baseCol = texture(colortex0, uv).rgb;
+    vec3 baseCol = scene.rgb;
     if (isHand || isEyeInWater == 1 || isEyeInWater == 3) {
         return baseCol;
     }
@@ -476,7 +478,8 @@ void main() {
     float dither  = ignTemporal(gl_FragCoord.xy, frameCounter);
 
     // Fetch HDR scene with convective thermal heat shimmer near fire/lava
-    vec3 color = sampleHeatDistortedScene(texcoord, depth, isSky, isHand);
+    float playerVis;
+    vec3 color = sampleHeatDistortedScene(texcoord, depth, isSky, isHand, playerVis);
 
     vec3 sunDir  = viewDirToWorld(safeNormalize(sunPosition), gbufferModelViewInverse);
     vec3 moonDir = viewDirToWorld(safeNormalize(moonPosition), gbufferModelViewInverse);
@@ -575,5 +578,5 @@ void main() {
         color *= (1.0 - darkMask * 0.85);
     }
 
-    outColor = vec4(max(color, vec3(0.0)), 1.0);
+    outColor = vec4(max(color, vec3(0.0)), playerVis);
 }
