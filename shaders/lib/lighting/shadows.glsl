@@ -71,122 +71,9 @@ vec2 shadowReceiverGradient(vec3 worldGeoNormal, vec2 uv, float distortFactor,
                   * (getShadowDistortionJacobian(distortFactor) - distortFactor);
 }
 
-// Water, ice and glass receive the opaque shadow map only. Sampling the
-// translucent depth here would let the receiver shadow itself.
-float sampleTranslucentShadow(sampler2D opaqueDepth, sampler2D casterData,
-                              vec3 feetPos, vec3 geoN, mat4 shadowMV, mat4 shadowProj,
-                              bool trackPlayer, out float playerOcclusion) {
-    playerOcclusion = 0.0;
-#ifdef DIMENSION_NETHER
-    return 0.0;
-#else
-    float distSq = dot(feetPos.xz, feetPos.xz);
-    float fade = 1.0 - smoothstep(sq(shadowDistance * 0.82), sq(shadowDistance), distSq);
-    if (fade <= 0.001) return 1.0;
-
-    float distortion;
-    vec3 sc = feetToShadowScreen(feetPos, shadowMV, shadowProj, distortion);
-    if (sc.z <= 0.0 || sc.z >= 1.0) return 1.0;
-    ivec2 size = textureSize(opaqueDepth, 0);
-    vec2 p = sc.xy * vec2(size);
-    ivec2 center = ivec2(floor(p));
-    if (any(lessThan(center, ivec2(0))) || any(greaterThanEqual(center, size))) return 1.0;
-
-    // The shadow pass halves clip-space Z before mapping it into [0,1].
-    float depthPerBlock = 0.25 * abs(shadowProj[2][2]);
-    float texelWidth = 2.0 * getShadowDistortionJacobian(distortion)
-                     / (float(size.x) * abs(shadowProj[0][0]));
-    float z = sc.z - depthPerBlock * clamp(texelWidth * 0.55, 0.012, 0.12);
-#if SHADOW_QUALITY == 0
-    float visibility = step(z, texelFetch(opaqueDepth, center, 0).r);
-#else
-    // Texel-aligned footprint with zero weight at the boundary. No random
-    // rotation or frame-dependent offsets, even with animated water normals.
-#if SHADOW_QUALITY == 1
-    const int RADIUS = 2;
-#elif SHADOW_QUALITY == 2
-    const int RADIUS = 3;
-#else
-    const int RADIUS = 4;
-#endif
-    float radius = min(float(RADIUS) + 0.5, max(1.5, 0.095 / texelWidth));
-    vec2 phase = p - (vec2(center) + 0.5);
-    vec2 slope = shadowReceiverGradient(geoN, sc.xy, distortion, shadowMV, shadowProj) / vec2(size);
-    float invRadius2 = 1.0 / sq(radius);
-    int extent = min(RADIUS, int(ceil(radius - 0.5)));
-    vec2 weight = vec2(0.0);
-    vec2 blocked = vec2(0.0);
-    vec2 player = vec2(0.0);
-    float depthSum = 0.0;
-    for (int y = -extent; y <= extent; ++y) {
-        for (int x = -extent; x <= extent; ++x) {
-            ivec2 offset = ivec2(x, y);
-            vec2 delta = vec2(offset) - phase;
-            float r2 = dot(delta, delta) * invRadius2;
-            if (r2 >= 1.0) continue;
-            ivec2 pixel = clamp(center + offset, ivec2(0), size - 1);
-            float gap = z + dot(slope, delta) - texelFetch(opaqueDepth, pixel, 0).r;
-            // Accumulate contact and penumbra filters in the same depth fetch.
-            vec2 w = 1.0 - smoothstep(vec2(0.0), vec2(0.48, 1.0), vec2(r2));
-            weight += w;
-            blocked += w * step(0.0, gap);
-            // shadowcolor1.a is zero only for players. Keep their contribution
-            // separate from static casters even in an overlapping penumbra.
-            if (trackPlayer && gap >= 0.0 && texelFetch(casterData, pixel, 0).a < 0.5)
-                player += w;
-            depthSum += w.y * max(gap, 0.0);
-        }
-    }
-    vec2 coverage = blocked / weight;
-#if SHADOW_QUALITY == 1
-    float softness = 1.0;
-#else
-    float separation = depthSum / (max(blocked.y, 1e-5) * depthPerBlock);
-    float softness = smoothstep(0.02, 0.85, separation);
-#endif
-    float visibility = 1.0 - mix(coverage.x, coverage.y, softness);
-    vec2 playerCoverage = player / weight;
-    playerOcclusion = fade * mix(playerCoverage.x, playerCoverage.y, softness);
-#endif
-    return mix(1.0, visibility, fade);
-#endif
-}
-
-// A player sliding over level ice carries their shadow horizontally. Project
-// the same player-relative point with the previous view, retaining vertical
-// camera motion so the sample remains on the ice plane. History is unjittered.
-float stabilizeIceShadow(sampler2D history, vec3 feetPos, vec3 cameraDelta,
-                         float current, mat4 previousMV, mat4 previousProj) {
-    if (current <= 0.0 || current >= 0.9999 || dot(cameraDelta, cameraDelta) > 0.25) return current;
-    vec3 anchor = feetPos + vec3(0.0, cameraDelta.y, 0.0);
-    vec4 clip = previousProj * (previousMV * vec4(anchor, 1.0));
-    if (clip.w <= 0.0) return current;
-    vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
-    if (any(lessThan(uv, vec2(0.001))) || any(greaterThan(uv, vec2(0.999)))) return current;
-
-    float old = 1.0 - textureLod(history, uv, 0.0).a;
-    if (!(old > 0.0 && old <= 1.0)) return current;
-    // Reject occlusion changes from limb movement, camera cuts or steps.
-    float trust = 1.0 - smoothstep(0.18, 0.45, abs(old - current));
-    trust *= 1.0 - smoothstep(0.015, 0.10, abs(cameraDelta.y));
-    trust *= 1.0 - smoothstep(6.0, 12.0, length(feetPos));
-    return mix(current, old, 0.82 * trust);
-}
-
-// Evaluate single shadow tap (opaque depth + independent stained-glass / water-caustics translucency)
-vec3 evaluateShadowTap(
-    sampler2D shadowTex0,
-    sampler2D shadowTex1,
-    sampler2D shadowCol0,
-    vec2 sampleUV,
-    float receiverDepth,
-    inout float waterHit
-) {
-    float dOpaque = texture(shadowTex1, sampleUV).r;
-    if (receiverDepth > dOpaque) {
-        return vec3(0.0);
-    }
-
+// Called only after the opaque depth test, including for near receivers.
+vec3 shadowTransmission(sampler2D shadowTex0, sampler2D shadowCol0,
+                        vec2 sampleUV, float receiverDepth, inout float waterHit) {
     bool checkTranslucent = false;
 #ifdef COLORED_SHADOWS
     checkTranslucent = true;
@@ -216,6 +103,155 @@ vec3 evaluateShadowTap(
     return vec3(1.0);
 }
 
+// Evaluate single shadow tap (opaque depth + independent stained-glass / water-caustics translucency)
+vec3 evaluateShadowTap(
+    sampler2D shadowTex0,
+    sampler2D shadowTex1,
+    sampler2D shadowCol0,
+    vec2 sampleUV,
+    float receiverDepth,
+    inout float waterHit
+) {
+    float dOpaque = texture(shadowTex1, sampleUV).r;
+    if (receiverDepth > dOpaque) {
+        return vec3(0.0);
+    }
+
+    return shadowTransmission(shadowTex0, shadowCol0, sampleUV, receiverDepth, waterHit);
+}
+
+// Fixed, continuous filter for near receivers and translucent surfaces.
+// Player taps use the same sub-texel correction as shadow.vsh. Terrain and
+// coloured transmission use the original centre, even in overlapping shadows.
+vec3 sampleSurfaceShadow(
+    sampler2D depthAll, sampler2D opaqueDepth, sampler2D tint, sampler2D casterData,
+    vec3 feetPos, vec3 geoN, mat4 shadowMV, mat4 shadowProj, vec3 grid,
+    bool receiveTint, out float playerOcclusion, out float waterHit
+) {
+    playerOcclusion = 0.0;
+    waterHit = 0.0;
+    float distortion;
+    vec3 sc = feetToShadowScreen(feetPos, shadowMV, shadowProj, distortion);
+    if (sc.z <= 0.0 || sc.z >= 1.0) return vec3(1.0);
+    ivec2 size = textureSize(opaqueDepth, 0);
+    vec2 p = sc.xy * vec2(size);
+    ivec2 center = ivec2(floor(p));
+    if (any(lessThan(center, ivec2(0))) || any(greaterThanEqual(center, size))) return vec3(1.0);
+
+    float depthPerBlock = 0.25 * abs(shadowProj[2][2]);
+    float texelWidth = 2.0 * getShadowDistortionJacobian(distortion)
+                     / (float(size.x) * abs(shadowProj[0][0]));
+    float z = sc.z - depthPerBlock * clamp(texelWidth * 0.55, 0.012, 0.12);
+#if SHADOW_QUALITY == 0
+    // One comparison per grid. Do not count the snapped player twice.
+    if (grid.z > 0.0) {
+        ivec2 q = clamp(ivec2(floor(p + grid.xy)), ivec2(0), size - 1);
+        if (texelFetch(opaqueDepth, q, 0).r < z && texelFetch(casterData, q, 0).a < 0.5) {
+            playerOcclusion = 1.0;
+            return vec3(0.0);
+        }
+    }
+    if (texelFetch(opaqueDepth, center, 0).r < z) {
+        // A player at the terrain centre was already tested on its own grid.
+        // Its opaque depth must not be interpreted as tinted glass.
+        if (grid.z > 0.0 && texelFetch(casterData, center, 0).a < 0.5) return vec3(1.0);
+        return vec3(0.0);
+    }
+    if (receiveTint) return shadowTransmission(depthAll, tint, (vec2(center)+0.5)/vec2(size), z, waterHit);
+    return vec3(1.0);
+#else
+    const int RADIUS = SHADOW_QUALITY + 1;
+    // The player centre can move by half a texel. Include both footprints
+    // through their zero-weight boundaries so rounding never drops a tap.
+    float radius = min(float(RADIUS) + 0.5 * (1.0 - grid.z), max(1.5, 0.095 / texelWidth));
+    vec2 phase = p - (vec2(center) + 0.5);
+    vec2 slope = shadowReceiverGradient(geoN, sc.xy, distortion, shadowMV, shadowProj) / vec2(size);
+    float invRadius2 = 1.0 / sq(radius);
+    int extent = min(RADIUS, int(ceil(radius - 0.5 + 0.5 * grid.z)));
+    vec2 playerWeight = vec2(0.0), playerBlocked = vec2(0.0);
+    vec2 terrainWeight = vec2(0.0), terrainBlocked = vec2(0.0);
+    vec4 tintLoss = vec4(0.0);
+    float playerDepth = 0.0, terrainDepth = 0.0;
+    for (int y = -extent; y <= extent; ++y) {
+        for (int x = -extent; x <= extent; ++x) {
+            ivec2 offset = ivec2(x, y);
+            vec2 delta = vec2(offset) - phase;
+            vec2 dPlayer = delta - grid.xy;
+            float r2 = dot(delta, delta) * invRadius2;
+            float rp2 = dot(dPlayer, dPlayer) * invRadius2;
+            if (min(r2, rp2) >= 1.0) continue;
+            ivec2 pixel = clamp(center + offset, ivec2(0), size - 1);
+            float depth = texelFetch(opaqueDepth, pixel, 0).r;
+            float receiver = z + dot(slope, delta);
+            vec2 w = 1.0 - smoothstep(vec2(0.0), vec2(0.48, 1.0), vec2(r2));
+            if (grid.z > 0.0) {
+                vec2 wp = 1.0 - smoothstep(vec2(0.0), vec2(0.48, 1.0), vec2(rp2));
+                playerWeight += wp;
+                float playerZ = z + dot(slope, dPlayer);
+                if (max(playerZ, receiver) > depth && texelFetch(casterData, pixel, 0).a < 0.5) {
+                    if (playerZ > depth) {
+                        playerBlocked += wp;
+                        playerDepth += wp.y * (playerZ - depth);
+                    } else {
+                        terrainWeight += w;
+                    }
+                    continue;
+                }
+            }
+            terrainWeight += w;
+            if (receiver > depth) {
+                terrainBlocked += w;
+                terrainDepth += w.y * (receiver - depth);
+            } else if (receiveTint) {
+                float water = 0.0;
+                vec3 trans = shadowTransmission(depthAll, tint, (vec2(pixel)+0.5)/vec2(size), receiver, water);
+                tintLoss += w.y * vec4(1.0 - trans, water);
+            }
+        }
+    }
+    // Composite the player over the non-player samples. A fully covered
+    // footprint stays dark when the player crosses a static shadow.
+    vec2 softness = vec2(1.0);
+#if SHADOW_QUALITY >= 2
+    vec2 separation = vec2(playerDepth, terrainDepth)
+                    / (max(vec2(playerBlocked.y, terrainBlocked.y), vec2(1e-5)) * depthPerBlock);
+    softness = smoothstep(vec2(0.02), vec2(0.85), separation);
+#endif
+    vec2 pc = playerBlocked / max(playerWeight, vec2(1e-6));
+    playerOcclusion = mix(pc.x, pc.y, softness.x);
+    vec2 tc = terrainBlocked / max(terrainWeight, vec2(1e-6));
+    // The tight kernel may contain only the player, even when the wider
+    // kernel sees terrain. Fall back to that terrain instead of leaking light.
+    if (terrainWeight.x < 1e-6) tc.x = tc.y;
+    float terrainVis = 1.0 - mix(tc.x, tc.y, softness.y);
+    tintLoss /= max(terrainWeight.y - terrainBlocked.y, 1e-6);
+    float vis = (1.0 - playerOcclusion) * terrainVis;
+    waterHit = vis * tintLoss.a;
+    return vis * saturate(1.0 - tintLoss.rgb);
+#endif
+}
+
+// Water, ice and glass must never sample their own translucent depth.
+float sampleTranslucentShadow(sampler2D opaqueDepth, sampler2D casterData,
+                              vec3 feetPos, vec3 geoN, mat4 shadowMV, mat4 shadowProj,
+                              out float playerOcclusion) {
+    playerOcclusion = 0.0;
+#ifdef DIMENSION_NETHER
+    return 0.0;
+#else
+    float distSq = dot(feetPos.xz, feetPos.xz);
+    float fade = 1.0 - smoothstep(sq(shadowDistance * 0.82), sq(shadowDistance), distSq);
+    if (fade <= 0.001) return 1.0;
+    vec3 grid = playerShadowGrid(feetPos, shadowMV, shadowProj, vec2(textureSize(opaqueDepth, 0)));
+    float water;
+    float vis = sampleSurfaceShadow(opaqueDepth, opaqueDepth, casterData, casterData,
+                                    feetPos, geoN, shadowMV, shadowProj, grid,
+                                    false, playerOcclusion, water).r;
+    playerOcclusion *= fade * grid.z;
+    return mix(1.0, vis, fade);
+#endif
+}
+
 // ------------------------------------------------------------------------------
 // Variable-Penumbra PCSS + Colored Stained-Glass Shadows + Underwater Caustics
 // ------------------------------------------------------------------------------
@@ -223,6 +259,7 @@ vec3 sampleShadowMap(
     sampler2D shadowTex0,
     sampler2D shadowTex1,
     sampler2D shadowCol0,
+    sampler2D casterData,
     vec3 feetPos,
     vec3 worldGeoNormal,
     vec3 lightDir,
@@ -232,8 +269,10 @@ vec3 sampleShadowMap(
     bool snow,
     float time,
     vec3 camPos,
-    out float isUnderWaterShadow
+    out float isUnderWaterShadow,
+    out float playerOcclusion
 ) {
+    playerOcclusion = 0.0;
     isUnderWaterShadow = 0.0;
 
 #ifdef DIMENSION_NETHER
@@ -246,9 +285,29 @@ vec3 sampleShadowMap(
     float distFade = 1.0 - smoothstep(fadeStart * fadeStart, shadowDistance * shadowDistance, distSq);
     if (distFade <= 0.001) return vec3(1.0);
 
+    // Keep the stochastic PCSS search out of the player footprint. Blend
+    // back to the regular material filter outside the local silhouette.
+    vec3 grid = playerShadowGrid(feetPos, shadowMV, shadowProj, vec2(textureSize(shadowTex1, 0)));
+    vec3 localShadow = vec3(1.0);
+    float localWater = 0.0;
+    if (grid.z > 0.0) {
+        localShadow = sampleSurfaceShadow(shadowTex0, shadowTex1, shadowCol0, casterData,
+                                         feetPos, worldGeoNormal, shadowMV, shadowProj, grid,
+                                         true, playerOcclusion, localWater);
+        playerOcclusion *= distFade * grid.z;
+#ifdef WATER_CAUSTICS
+        if (localWater > 0.05)
+            localShadow += computeWaterCausticsRGB(feetPos + camPos, lightDir, time) * localWater;
+#endif
+        if (grid.z >= 1.0) {
+            isUnderWaterShadow = localWater;
+            return mix(vec3(1.0), localShadow, distFade);
+        }
+    }
+
     // Compute shadow space coordinates & distortion factor for adaptive normal bias
     float distortFactor = 1.0;
-    vec3 rawShadowPos = feetToShadowScreen(feetPos, shadowMV, shadowProj, distortFactor);
+    feetToShadowScreen(feetPos, shadowMV, shadowProj, distortFactor);
 
     // Adaptive normal-offset bias using true distortion Jacobian eliminates distant sky-view acne & shimmer
     float jacobian = getShadowDistortionJacobian(distortFactor);
@@ -304,7 +363,8 @@ vec3 sampleShadowMap(
             filtered += computeWaterCausticsRGB(feetPos + camPos, lightDir, time) * isUnderWaterShadow;
         }
 #endif
-        return mix(vec3(1.0), filtered, distFade);
+        isUnderWaterShadow = mix(isUnderWaterShadow, localWater, grid.z);
+        return mix(vec3(1.0), mix(filtered, localShadow, grid.z), distFade);
     }
 #endif
 
@@ -358,7 +418,8 @@ vec3 sampleShadowMap(
 
     // True early-out when completely unoccluded in both opaque & translucent shadow maps
     if (blockerCount < 0.5 && !hasTranslucentBlocker) {
-        return vec3(1.0);
+        isUnderWaterShadow = localWater * grid.z;
+        return mix(vec3(1.0), localShadow, distFade * grid.z);
     }
 
     if (blockerCount > 0.5) {
@@ -407,7 +468,8 @@ vec3 sampleShadowMap(
     }
 #endif
 
-    return mix(vec3(1.0), result, distFade);
+    isUnderWaterShadow = mix(isUnderWaterShadow, localWater, grid.z);
+    return mix(vec3(1.0), mix(result, localShadow, grid.z), distFade);
 }
 
 // ------------------------------------------------------------------------------

@@ -143,8 +143,8 @@ void main() {
         return;
     }
 
-    // History alpha stores only the player shadow on ice. Do not blend
-    // it with the ground-reprojected RGB: it was resolved in composite.
+    // Player visibility is a rejection mask for moving shadows on any
+    // receiver. Never accumulate it with ground-reprojected history.
     vec4 scene = texture(colortex0, sampleUV);
     float playerVis = scene.a;
     vec3 current = max(scene.rgb, vec3(0.0));

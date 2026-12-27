@@ -16,7 +16,6 @@
 
 uniform sampler2D colortex0;
 uniform sampler2D colortex2;
-uniform sampler2D colortex4; // Previous resolved color and player shadow visibility
 uniform sampler2D colortex5;
 uniform sampler2D colortex6;
 uniform sampler2D colortex7;
@@ -30,9 +29,6 @@ uniform mat4 gbufferProjection;
 uniform mat4 gbufferProjectionInverse;
 uniform mat4 gbufferModelView;
 uniform mat4 gbufferModelViewInverse;
-uniform mat4 gbufferPreviousModelView;
-uniform mat4 gbufferPreviousProjection;
-uniform vec3 previousCameraPosition;
 uniform mat4 shadowModelView;
 uniform mat4 shadowModelViewInverse;
 uniform mat4 shadowProjection;
@@ -55,12 +51,13 @@ in vec2 texcoord;
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    vec3 bgColor   = texture(colortex0, texcoord).rgb;
+    vec4 background = texture(colortex0, texcoord);
+    vec3 bgColor = background.rgb;
     vec4 transData = texture(colortex7, texcoord);
 
     // No translucent geometry at this pixel -> pass straight through
     if (transData.a < 0.5) {
-        outColor = vec4(bgColor, 1.0);
+        outColor = background;
         return;
     }
 
@@ -68,7 +65,7 @@ void main() {
     float backDepth  = texture(depthtex1, texcoord).r;
     // Never composite translucent world geometry over first-person hand!
     if (isHandDepth(frontDepth) || frontDepth >= backDepth - 1e-6) {
-        outColor = vec4(bgColor, 1.0);
+        outColor = background;
         return;
     }
 
@@ -121,23 +118,12 @@ void main() {
 #endif
 
     float shadowVis = 1.0;
-    float playerVis = 1.0;
-    bool trackPlayer = matId == MAT_ICE && worldGeoN.y > 0.95 && viewDist < 12.0;
+    float playerOcclusion = 0.0;
     if (directVis > 0.0) {
-        float player;
         shadowVis = sampleTranslucentShadow(shadowtex1, shadowcolor1, frontFeet, worldGeoN,
-                                            shadowModelView, shadowProjection, trackPlayer, player);
-        if (player > 0.0) {
-            vec3 cameraDelta = cameraPosition - previousCameraPosition;
-            float filtered = stabilizeIceShadow(colortex4, frontFeet, cameraDelta, player,
-                                                gbufferPreviousModelView, gbufferPreviousProjection);
-            // Preserve static occlusion when the two penumbrae overlap.
-            float staticVis = saturate(shadowVis + player);
-            filtered = min(filtered, staticVis);
-            shadowVis = staticVis - filtered;
-            playerVis = 1.0 - filtered;
-        }
+                                            shadowModelView, shadowProjection, playerOcclusion);
     }
+    float playerVis = 1.0 - playerOcclusion;
 
     // --------------------------------------------------------------------------
     // 1. Physical Biome-Aware Water Shading (Beer-Lambert + Refraction + Hybrid RT/SSR)
@@ -296,7 +282,7 @@ void main() {
         }
 #endif
 
-        outColor = vec4(max(waterCol, vec3(0.0)), 1.0);
+        outColor = vec4(max(waterCol, vec3(0.0)), playerVis);
         return;
     }
 

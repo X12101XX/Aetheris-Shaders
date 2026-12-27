@@ -207,17 +207,18 @@ void main() {
     // --------------------------------------------------------------------------
     // 3. Direct Sun / Moon / End Eclipse Lighting & Nether Volcanic Relief
     // --------------------------------------------------------------------------
+    float playerOcclusion = 0.0;
     vec3 directLight = vec3(0.0);
 #ifndef DIMENSION_NETHER
     float isUnderWater = 0.0;
     vec3 shadowTrans = vec3(1.0);
     if (!isHand) {
         shadowTrans = sampleShadowMap(
-            shadowtex0, shadowtex1, shadowcolor0,
+            shadowtex0, shadowtex1, shadowcolor0, shadowcolor1,
             feetPos, worldGeoN, atm.lightDir,
             shadowModelView, shadowProjection,
             dither, matId == MAT_SNOW, frameTimeCounter, cameraPosition,
-            isUnderWater
+            isUnderWater, playerOcclusion
         );
         if (matId != MAT_FOLIAGE && matId != MAT_LEAVES) {
             shadowTrans *= mix(1.0, aoContact.g, 0.82);
@@ -404,7 +405,7 @@ void main() {
     totalRadiance *= (1.0 - darknessFactor * 0.75);
 
     vec3 updatedViewN = worldDirToView(worldSurfN, gbufferModelView);
-    outHDRColor       = vec4(max(totalRadiance, vec3(0.0)), 1.0);
+    outHDRColor       = vec4(max(totalRadiance, vec3(0.0)), 1.0 - playerOcclusion);
     outUpdatedNormals = vec4(encodeNormal(updatedViewN), normData.zw);
     outUpdatedPBR     = vec4(mat.smoothness, mat.f0, pbrRaw.b, mat.emission);
 }

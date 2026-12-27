@@ -47,7 +47,8 @@ in vec2 texcoord;
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    vec3 color = texture(colortex0, texcoord).rgb;
+    vec4 scene = texture(colortex0, texcoord);
+    vec3 color = scene.rgb;
     float depth = texture(depthtex0, texcoord).r;
     vec4 normEnc = texture(colortex1, texcoord);
 
@@ -62,14 +63,14 @@ void main() {
 
     // Skip sky and first-person hand (strict HAND_DEPTH_THRESHOLD = 0.565!)
     if (depth >= 0.9999 || isHandDepth(depth)) {
-        outColor = vec4(color, 1.0);
+        outColor = scene;
         return;
     }
 
     vec4 matLight = texture(colortex2, texcoord);
     int  matId    = int(floor(matLight.b * 255.0 + 0.5));
     if (matId == MAT_HAND || matId == MAT_FIRE || matId == MAT_SOUL_FIRE || matId == MAT_LIGHTNING) {
-        outColor = vec4(color, 1.0);
+        outColor = scene;
         return;
     }
 
@@ -91,7 +92,7 @@ void main() {
 
     // Fast skip for matte/rough surfaces (only runs reflection rays on glossy/wet/metal/obsidian blocks)
     if (effSmooth < 0.36 || (matId == MAT_SNOW && effSmooth <= 0.41)) {
-        outColor = vec4(color, 1.0);
+        outColor = scene;
         return;
     }
 
@@ -205,5 +206,5 @@ void main() {
     float emitProtect = 1.0 - saturate(mat.emission) * 0.88;
     float mirrorBoost = mix(0.84, 0.98, smoothstep(0.82, 0.96, effSmooth));
     vec3 finalCol = mix(color, reflRadiance, saturate(fresnel * reflWeight * mirrorBoost * emitProtect));
-    outColor = vec4(max(finalCol, vec3(0.0)), 1.0);
+    outColor = vec4(max(finalCol, vec3(0.0)), scene.a);
 }

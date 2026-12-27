@@ -11,6 +11,7 @@
 in vec4 mc_Entity;
 in vec2 mc_midTexCoord;
 
+uniform int entityId;
 uniform mat4 shadowModelViewInverse;
 uniform mat4 shadowModelView;
 uniform vec3 cameraPosition;
@@ -54,5 +55,6 @@ void main() {
     }
 
     vec4 clipPos = gl_ProjectionMatrix * shadowViewPos;
-    gl_Position = distortShadowClipPos(clipPos);
+    gl_Position = projectShadowCaster(clipPos, feetPos, shadowModelView, gl_ProjectionMatrix,
+                                      vec2(shadowMapResolution), entityId == ENTITY_PLAYER);
 }
