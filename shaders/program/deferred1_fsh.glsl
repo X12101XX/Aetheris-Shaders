@@ -140,6 +140,7 @@ void main() {
     float blockLight  = matLight.r;
     float skyLight    = matLight.g;
     int   matId       = int(floor(matLight.b * 255.0 + 0.5));
+    if (matId == MAT_PLAYER) matId = MAT_ENTITY; // Keep normal entity lighting.
     bool  isHand      = (matId == MAT_HAND) || isHandDepth(depth);
 
 #if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
@@ -148,7 +149,8 @@ void main() {
     float vanillaAO   = mix(0.36, 1.0, matLight.a);
 #endif
 
-    vec3 viewPos  = screenToView(vec3(texcoord, depth), gbufferProjectionInverse);
+    vec2 jitterUV = isHand ? vec2(0.0) : rasterJitterUV(frameCounter, textureSize(depthtex0, 0));
+    vec3 viewPos  = screenToView(vec3(texcoord - jitterUV, depth), gbufferProjectionInverse);
     vec3 feetPos  = viewToFeet(viewPos, gbufferModelViewInverse);
     vec3 worldPos = feetPos + cameraPosition;
     float viewDist = length(feetPos);
@@ -214,7 +216,7 @@ void main() {
             shadowtex0, shadowtex1, shadowcolor0,
             feetPos, worldGeoN, atm.lightDir,
             shadowModelView, shadowProjection,
-            dither, frameTimeCounter, cameraPosition,
+            dither, matId == MAT_SNOW, frameTimeCounter, cameraPosition,
             isUnderWater
         );
         if (matId != MAT_FOLIAGE && matId != MAT_LEAVES) {
@@ -288,7 +290,7 @@ void main() {
             shadowtex1, shadowcolor0, shadowcolor1,
             feetPos, worldSurfN, atm.lightDir, atm.directColor,
             shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse,
-            dither
+            matId == MAT_SNOW ? 0.5 : dither
         );
         // Modulate slightly by outdoor/room skylight proximity so sealed deep caves don't falsely receive sun bounce
         float rsmGate = smoothstep(0.02, 0.35, skyLight);

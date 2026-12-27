@@ -129,7 +129,7 @@ vec4 traceWorldShadowReflection(
     mat4 shadowProj,
     mat4 shadowProjInv,
     mat4 shadowMVInv,
-    float dither
+    float viewDist
 ) {
 #ifndef RT_REFLECTIONS
     return vec4(0.0);
@@ -141,7 +141,7 @@ vec4 traceWorldShadowReflection(
     // and weather isn't heavily overcast (smooth fade prevents popping when rain starts!)
     float sunHeightFade = smoothstep(0.10, 0.28, atm.lightDir.y);
     float weatherFade   = 1.0 - smoothstep(0.45, 0.82, atm.rainFactor);
-    float envValid      = sunHeightFade * weatherFade;
+    float envValid = sunHeightFade * weatherFade * (1.0 - smoothstep(22.0, 58.0, viewDist));
     if (envValid <= 0.01) return vec4(0.0);
 
     float originDist = length(originFeet.xz);
@@ -169,16 +169,6 @@ vec4 traceWorldShadowReflection(
     float bias = 0.003 * abs(shadowProj[2][2]) * 0.25;
     vec2 mapSize = vec2(textureSize(shadowTex1, 0));
 
-    // Restrict fine steps to rays passing through the local player's vicinity.
-    // Feet-space positions are camera-relative, with the eye near y = 0.
-    vec3 toBody = vec3(0.0, -0.70, 0.0) - startFeet;
-    float closest = dot(toBody, worldRefl);
-    float chord2 = sq(1.25) - dot(toBody, toBody) + closest * closest;
-    float halfChord = sqrt(max(chord2, 0.0));
-    float enter = max(closest - halfChord, 0.0);
-    float leave = closest + halfChord;
-    const float fineStep = 0.10;
-
     // Test whether the ray origin itself starts in open sunlit space or inside a shadow volume!
     // Never assume wasAbove = true when starting inside a shaded wall's own shadow!
     float startDF = 1.0;
@@ -191,26 +181,18 @@ vec4 traceWorldShadowReflection(
     }
 
     float stepLen = 0.28;
-    float t = stepLen * (0.40 + 0.60 * dither);
+    float t = stepLen * 0.70;
     float prevT = 0.0;
 
     bool hit = false;
     vec3 hitSC = vec3(0.0);
     ivec2 hitPixel = ivec2(0);
+    vec2 hitEncodedN = vec2(0.0);
     float hitT = 0.0;
 
-    int coarseSteps = 0;
-    for (int i = 0; i < RT_STEPS + 27; i++) {
-        if (coarseSteps >= RT_STEPS) break;
-        bool fine = chord2 > 0.0 && prevT < leave && t > enter;
-        if (fine) {
-            // Land at the interval boundary before switching to fixed steps.
-            t = prevT < enter ? enter : prevT + fineStep;
-        } else {
-            coarseSteps++;
-        }
+    for (int i = 0; i < RT_STEPS; i++) {
         vec3 sampleFeet = startFeet + worldRefl * t;
-        if (length(sampleFeet.xz) > maxRange) break;
+        if (dot(sampleFeet.xz, sampleFeet.xz) > maxRange * maxRange) break;
 
         float df = 1.0;
         vec3 sc = feetToShadowScreen(sampleFeet, shadowMV, shadowProj, df);
@@ -221,14 +203,20 @@ vec4 traceWorldShadowReflection(
         float mapZ = reflectionDepth(shadowTex1, sc.xy);
         float dz = sc.z - mapZ;
 
+        // Advance once, including on rejected player hits.
+        float segmentStart = prevT;
+        prevT = t;
+        t += stepLen;
+        stepLen *= GROWTH;
+
         // STRICT crossing test: ray MUST have been in open sunlit space (wasAbove == true)
         // on the immediately preceding step before entering the surface!
         if (wasAbove && dz > bias) {
             // Refine exact crossing via binary search
-            float lo = prevT;
-            float hi = t;
+            float lo = segmentStart;
+            float hi = prevT;
             vec3 bestSC = sc;
-            float bestT = t;
+            float bestT = hi;
             for (int r = 0; r < RT_REFINE; r++) {
                 float mid = 0.5 * (lo + hi);
                 float mdf = 1.0;
@@ -247,6 +235,12 @@ vec4 traceWorldShadowReflection(
             // Intersect the ray with the plane at the actual texel center.
             // Reproject to verify that the surface extends to that point.
             ivec2 pixel = ivec2(bestSC.xy * mapSize);
+            vec4 surface = texelFetch(shadowCol1, pixel, 0);
+            // Ignore a player crossing without consuming the next terrain hit.
+            if (surface.a < 0.5) {
+                wasAbove = true;
+                continue;
+            }
             vec2 center = (vec2(pixel) + 0.5) / mapSize;
             float refinedMapZ = texelFetch(shadowTex1, pixel, 0).r;
             vec3 mapFeet = shadowScreenToFeet(vec3(center, refinedMapZ), shadowProjInv, shadowMVInv);
@@ -256,7 +250,6 @@ vec4 traceWorldShadowReflection(
             float texelWidth = 2.0 * getShadowDistortionJacobian(df)
                              / (mapSize.x * abs(shadowProj[0][0]));
             float maxMiss = clamp(1.4 * texelWidth + (hi - lo) + 0.015, 0.05, 0.25);
-            vec4 surface = texelFetch(shadowCol1, pixel, 0);
             vec3 normal = decodeNormal(surface.xy);
             float facing = -dot(normal, worldRefl);
             float dt = dot(rayHitFeet - mapFeet, normal) / max(facing, 0.015);
@@ -272,11 +265,12 @@ vec4 traceWorldShadowReflection(
                     vec2 uv = (vec2(planePixel) + 0.5) / mapSize;
                     vec3 checkPos = shadowScreenToFeet(vec3(uv, depth), shadowProjInv, shadowMVInv);
                     float planeError = abs(dot(checkPos - onPlane, normal));
-                    if (checkN.b > 0.5 && dot(decodeNormal(checkN.xy), normal) > 0.90
+                    if (checkN.a > 0.5 && checkN.b > 0.5 && dot(decodeNormal(checkN.xy), normal) > 0.90
                         && planeError < maxMiss) {
                         hit = true;
                         hitSC = planeSC;
                         hitPixel = planePixel;
+                        hitEncodedN = checkN.xy;
                         hitT = bestT + dt;
                         break;
                     }
@@ -288,18 +282,13 @@ vec4 traceWorldShadowReflection(
         } else {
             wasAbove = (dz <= bias);
         }
-
-        prevT = t;
-        t += stepLen;
-        if (!fine) stepLen *= GROWTH;
     }
 
     if (!hit) return vec4(0.0);
 
     vec4 col0 = texelFetch(shadowCol0, hitPixel, 0);
-    vec4 col1 = texelFetch(shadowCol1, hitPixel, 0);
     vec3 hitAlbedo = srgbToLinear(col0.rgb);
-    vec3 hitNormal = decodeNormal(col1.xy);
+    vec3 hitNormal = decodeNormal(hitEncodedN);
 
     // Shade the world-space ray-traced hit point physically (direct sun + hemispherical ambient)
     float hitNdotL = max(dot(hitNormal, atm.lightDir), 0.0);
@@ -313,7 +302,7 @@ vec4 traceWorldShadowReflection(
 
     // Smooth confidence falloff near shadow frustum edges & distance bounds
     vec2 edge = smoothstep(vec2(0.005), vec2(0.06), hitSC.xy)
-              * smoothstep(vec2(0.995), vec2(0.94), hitSC.xy);
+              * (1.0 - smoothstep(vec2(0.94), vec2(0.995), hitSC.xy));
     float distFade = 1.0 - smoothstep(maxRange * 0.72, maxRange, hitT + originDist * 0.35);
     float conf = saturate(edge.x * edge.y * distFade * envValid * 0.92);
 

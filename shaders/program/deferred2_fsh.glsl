@@ -78,7 +78,8 @@ void main() {
     float blockLight = matLight.r;
     float skyLight   = matLight.g;
 
-    vec3 viewPos = screenToView(vec3(texcoord, depth), gbufferProjectionInverse);
+    vec2 jitterUV = rasterJitterUV(frameCounter, textureSize(depthtex0, 0));
+    vec3 viewPos = screenToView(vec3(texcoord - jitterUV, depth), gbufferProjectionInverse);
     vec3 feetPos = viewToFeet(viewPos, gbufferModelViewInverse);
     float viewDist = length(feetPos);
     vec3 viewDir = safeNormalize(viewPos);
@@ -89,7 +90,7 @@ void main() {
     float effSmooth = saturate(1.0 - sqrt(roughness));
 
     // Fast skip for matte/rough surfaces (only runs reflection rays on glossy/wet/metal/obsidian blocks)
-    if (effSmooth < 0.36) {
+    if (effSmooth < 0.36 || (matId == MAT_SNOW && effSmooth <= 0.41)) {
         outColor = vec4(color, 1.0);
         return;
     }
@@ -116,7 +117,7 @@ void main() {
 
     // Smoothly ramp reflections from semi-gloss stone to mirror puddles & metals
     float reflWeight = smoothstep(0.36, 0.82, effSmooth);
-    float dither = ignTemporal(gl_FragCoord.xy, frameCounter);
+    float ssrWeight = screenReflectionWeight(viewDist);
 
     // --------------------------------------------------------------------------
     // Hybrid Ray-Traced Reflection Architecture:
@@ -128,7 +129,10 @@ void main() {
     // --------------------------------------------------------------------------
     vec4 ssr = vec4(0.0);
 #ifdef SSR_REFLECTIONS
-    ssr = traceSSR(colortex0, depthtex0, viewPos, viewGeoN, viewRefl, gbufferProjection, gbufferProjectionInverse, dither);
+    if (ssrWeight > 0.0) {
+        ssr = traceSSR(colortex0, depthtex0, colortex2, viewPos, viewGeoN, viewRefl, gbufferProjection, gbufferProjectionInverse, jitterUV);
+        ssr.a *= ssrWeight;
+    }
 #endif
 
     vec3 envFallback = vec3(0.0);
@@ -149,7 +153,7 @@ void main() {
         worldRT = traceWorldShadowReflection(
             shadowtex1, shadowcolor0, shadowcolor1,
             feetPos, worldGeoN, worldRefl, atm,
-            shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, dither
+            shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, viewDist
         );
 #endif
 
@@ -174,9 +178,9 @@ void main() {
             float upMask = smoothstep(-0.18, 0.22, worldRefl.y);
             bool showCelestials = effSmooth > 0.88;
             vec3 skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, showCelestials);
-            if (worldRefl.y > 0.015 && skyVis > 0.08 && effSmooth > 0.65) {
+            if (ssrWeight > 0.0 && worldRefl.y > 0.015 && skyVis > 0.08 && effSmooth > 0.65) {
                 vec3 worldPos = feetPos + cameraPosition;
-                vec4 reflClouds = renderFastCloudReflection(worldRefl, worldPos, atm, frameTimeCounter);
+                vec4 reflClouds = renderFastCloudReflection(worldRefl, worldPos, atm, frameTimeCounter) * ssrWeight;
                 skyRefl = skyRefl * (1.0 - reflClouds.a) + reflClouds.rgb;
             }
             // Roughness-aware horizon softening: semi-glossy Obsidian gets soft ambient sheen instead of sharp blue sky

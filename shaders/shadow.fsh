@@ -3,7 +3,7 @@
 // ==============================================================================
 // Aetheris Shaders — Shadow Pass Fragment Shader (PCSS + Reflective Shadow Map)
 // shadowcolor0: Translucent tint/water marker + Opaque sunlit albedo (for RSM GI & RT reflections)
-// shadowcolor1: Encoded world-space surface normal + opaque solidity flag
+// shadowcolor1: Encoded world-space surface normal + opaque solidity (B) + reflection eligibility (A)
 // ==============================================================================
 
 #include "/lib/settings.glsl"
@@ -59,5 +59,7 @@ void main() {
     bool isOpaque = (blockId != 10006 && blockId != 10005 && blockId != 10014 && alpha > 0.92);
 
     outShadowColor0 = vec4(rgb, isOpaque ? 1.0 : clamp(alpha, 0.16, 0.90));
-    outShadowColor1 = vec4(encodeNormal(worldN), isOpaque ? 1.0 : 0.25, 1.0);
+    // Preserve depth, albedo and solidity for ordinary shadows and diffuse GI.
+    float reflectable = entityId == ENTITY_PLAYER ? 0.0 : 1.0;
+    outShadowColor1 = vec4(encodeNormal(worldN), isOpaque ? 1.0 : 0.25, reflectable);
 }

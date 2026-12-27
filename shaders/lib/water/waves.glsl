@@ -12,6 +12,11 @@ vec3 waveBand(vec2 pos, mat2 basis, vec2 drift) {
     return vec3(wave.x, (wave.yz * basis) * (256.0 / WATER_PERIOD));
 }
 
+// Keep geometry and normals in sync as small distant waves become unresolved.
+float swellWeight(float dist) {
+    return 1.0 - smoothstep(18.0, 88.0, dist);
+}
+
 vec3 waterSwell(vec2 pos, float time) {
     return 0.082 * waveBand(pos, mat2(1,1,-1,1), time * vec2(0.16,-0.21))
          + 0.041 * waveBand(pos, mat2(3,-1,1,3), time * vec2(-0.32,0.10) + 37.4);

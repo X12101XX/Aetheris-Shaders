@@ -15,6 +15,15 @@ bool isHandDepth(float depth) {
     return depth <= HAND_DEPTH_THRESHOLD;
 }
 
+// Rasterization adds this offset, while the projection uniforms stay unjittered.
+vec2 rasterJitterUV(int frameIndex, ivec2 size) {
+#ifdef TAA_ENABLED
+    return halton23(frameIndex) / vec2(size);
+#else
+    return vec2(0.0);
+#endif
+}
+
 // Screen UV [0,1] + Depth [0,1] -> View Space Position
 vec3 screenToView(vec3 screenPos, mat4 projInv) {
     vec4 clipPos = vec4(screenPos * 2.0 - 1.0, 1.0);

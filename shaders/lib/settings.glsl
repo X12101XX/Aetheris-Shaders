@@ -125,5 +125,7 @@ const int MAT_PARTICLE       = 17;
 const int MAT_FIRE           = 18;
 const int MAT_SOUL_FIRE      = 19;
 const int MAT_LIGHTNING      = 20;
+const int MAT_PLAYER         = 21;
+const int ENTITY_PLAYER      = 104; // entity.properties
 
 #endif

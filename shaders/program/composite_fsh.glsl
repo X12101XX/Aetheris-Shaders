@@ -14,6 +14,7 @@
 #include "/lib/lighting/raytrace.glsl"
 
 uniform sampler2D colortex0;
+uniform sampler2D colortex2;
 uniform sampler2D colortex5;
 uniform sampler2D colortex6;
 uniform sampler2D colortex7;
@@ -48,8 +49,8 @@ in vec2 texcoord;
 
 layout(location = 0) out vec4 outColor;
 
-// Quick dithered single-tap shadow check with smooth shadowDistance fade
-float sampleWaterShadow(vec3 feetPos, vec3 geoN, float dither) {
+// Continuous 2x2 PCF. Compare before interpolation to avoid shadow-edge flicker.
+float sampleWaterShadow(vec3 feetPos, vec3 geoN) {
 #ifdef DIMENSION_NETHER
     return 0.0;
 #endif
@@ -63,10 +64,16 @@ float sampleWaterShadow(vec3 feetPos, vec3 geoN, float dither) {
     if (sc.x <= 0.002 || sc.x >= 0.998 || sc.y <= 0.002 || sc.y >= 0.998 || sc.z <= 0.0001 || sc.z >= 0.9999) {
         return 1.0;
     }
-    float invRes = 1.0 / float(shadowMapResolution);
-    vec2 jitter = vogelDiskSample(0, 4, dither * TAU) * (invRes * 0.9 / max(distortFactor, 0.20));
-    float d = texture(shadowtex1, clamp(sc.xy + jitter, vec2(0.001), vec2(0.999))).r;
-    float lit = sc.z - 0.00045 * max(distortFactor, 0.15) <= d ? 1.0 : 0.0;
+    vec2 p = sc.xy * vec2(textureSize(shadowtex1, 0)) - 0.5;
+    ivec2 base = ivec2(floor(p));
+    float z = sc.z - 0.00045 * max(distortFactor, 0.15);
+    vec4 depths = vec4(texelFetch(shadowtex1, base, 0).r,
+                       texelFetch(shadowtex1, base + ivec2(1,0), 0).r,
+                       texelFetch(shadowtex1, base + ivec2(0,1), 0).r,
+                       texelFetch(shadowtex1, base + ivec2(1,1), 0).r);
+    vec4 vis = step(vec4(z), depths);
+    vec2 rows = mix(vis.xz, vis.yw, fract(p.x));
+    float lit = mix(rows.x, rows.y, fract(p.y));
     return mix(1.0, lit, distFade);
 }
 
@@ -95,8 +102,9 @@ void main() {
     float skyLight   = transData.g;
     int   matId      = int(floor(transData.b * 255.0 + 0.5));
 
-    vec3 frontView = screenToView(vec3(texcoord, frontDepth), gbufferProjectionInverse);
-    vec3 backView  = screenToView(vec3(texcoord, backDepth), gbufferProjectionInverse);
+    vec2 jitterUV = rasterJitterUV(frameCounter, textureSize(depthtex0, 0));
+    vec3 frontView = screenToView(vec3(texcoord - jitterUV, frontDepth), gbufferProjectionInverse);
+    vec3 backView  = screenToView(vec3(texcoord - jitterUV, backDepth), gbufferProjectionInverse);
     vec3 frontFeet = viewToFeet(frontView, gbufferModelViewInverse);
     vec3 backFeet  = viewToFeet(backView, gbufferModelViewInverse);
     vec3 worldPos  = frontFeet + cameraPosition;
@@ -109,7 +117,7 @@ void main() {
 
     vec3 viewDir  = safeNormalize(frontView);
     vec3 worldV   = safeNormalize(-frontFeet);
-    float dither  = ignTemporal(gl_FragCoord.xy, frameCounter);
+    float ssrWeight = screenReflectionWeight(viewDist);
 
 #ifdef DIMENSION_END
     vec3 endShadowVec = dot(shadowLightPosition, shadowLightPosition) > 0.01 ? shadowLightPosition : sunPosition;
@@ -121,7 +129,7 @@ void main() {
     AtmosphereParams atm = computeAtmosphereParams(sunDir, moonDir, rainStrength, thunderStrength);
     atm = applyNetherBiomeMood(atm, fogColor);
 
-    float shadowVis = sampleWaterShadow(frontFeet, worldGeoN, dither);
+    float shadowVis = sampleWaterShadow(frontFeet, worldGeoN);
 
 #ifdef DIMENSION_NETHER
     float skyVis    = 1.0;
@@ -176,7 +184,7 @@ void main() {
             if (candBackDepth > frontDepth + 0.0001 && candBackDepth < 0.9998 && !isHandDepth(candBackDepth)
                 && candTrans.a > 0.5 && candMatId == MAT_WATER) {
                 refractUV = candidateUV;
-                vec3 refrBackView = screenToView(vec3(refractUV, candBackDepth), gbufferProjectionInverse);
+                vec3 refrBackView = screenToView(vec3(refractUV - jitterUV, candBackDepth), gbufferProjectionInverse);
                 waterThickness = max(length(refrBackView - frontView), 0.02);
             }
         }
@@ -212,7 +220,10 @@ void main() {
 
         vec4 ssr = vec4(0.0);
 #ifdef SSR_REFLECTIONS
-        ssr = traceSSR(colortex0, depthtex1, frontView, vGeoN, viewRefl, gbufferProjection, gbufferProjectionInverse, dither);
+        if (ssrWeight > 0.0) {
+            ssr = traceSSR(colortex0, depthtex1, colortex2, frontView, vGeoN, viewRefl, gbufferProjection, gbufferProjectionInverse, jitterUV);
+            ssr.a *= ssrWeight;
+        }
 #endif
 
         vec3 reflection;
@@ -226,14 +237,14 @@ void main() {
                 worldRT = traceWorldShadowReflection(
                     shadowtex1, shadowcolor0, shadowcolor1,
                     frontFeet, wGeoN, worldRefl, atm,
-                    shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, dither
+                    shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, viewDist
                 );
 #endif
                 vec3 skyRefl = vec3(0.0);
                 if (worldRT.a < 0.995) {
                     skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, true) * skyVis;
-                    if (worldRefl.y > 0.015 && skyVis > 0.08) {
-                        vec4 reflClouds = renderFastCloudReflection(worldRefl, worldPos, atm, frameTimeCounter);
+                    if (ssrWeight > 0.0 && worldRefl.y > 0.015 && skyVis > 0.08) {
+                        vec4 reflClouds = renderFastCloudReflection(worldRefl, worldPos, atm, frameTimeCounter) * ssrWeight;
                         skyRefl = skyRefl * (1.0 - reflClouds.a) + reflClouds.rgb * skyVis;
                     }
                     skyRefl += atm.ambientGround * 0.14 * (1.0 - skyVis)
@@ -362,7 +373,10 @@ void main() {
     vec3 worldRefl = viewDirToWorld(viewRefl, gbufferModelViewInverse);
     vec4 ssr = vec4(0.0);
 #ifdef SSR_REFLECTIONS
-    ssr = traceSSR(colortex0, depthtex1, frontView, vGeoN, viewRefl, gbufferProjection, gbufferProjectionInverse, dither);
+    if (ssrWeight > 0.0) {
+        ssr = traceSSR(colortex0, depthtex1, colortex2, frontView, vGeoN, viewRefl, gbufferProjection, gbufferProjectionInverse, jitterUV);
+        ssr.a *= ssrWeight;
+    }
 #endif
 
     vec3 envRefl = vec3(0.0);
@@ -372,7 +386,7 @@ void main() {
         worldRT = traceWorldShadowReflection(
             shadowtex1, shadowcolor0, shadowcolor1,
             frontFeet, wGeoN, worldRefl, atm,
-            shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, dither
+            shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, viewDist
         );
 #endif
         vec3 skyRefl = vec3(0.0);

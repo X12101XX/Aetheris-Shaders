@@ -114,6 +114,7 @@ vec3 sampleShadowMap(
     mat4 shadowMV,
     mat4 shadowProj,
     float dither,
+    bool snow,
     float time,
     vec3 camPos,
     out float isUnderWaterShadow
@@ -155,6 +156,49 @@ vec3 sampleShadowMap(
     float receiverDepth = shadowCoord.z - 0.00034 * clamp(jacobian, 0.20, 4.0);
     float invRes = 1.0 / float(shadowMapResolution);
     float rotAngle = dither * TAU;
+
+#if SHADOW_QUALITY > 0
+    // Thin snow layers need a continuous footprint. A changing blocker count
+    // or rotating tap pattern makes high-contrast canopy edges jump each frame.
+    if (snow) {
+        vec2 size = vec2(textureSize(shadowTex1, 0));
+        vec2 center = floor(shadowCoord.xy * size) + 0.5;
+        vec2 phase = shadowCoord.xy * size - center;
+        // Quadratic B-spline weights. The two axes each sum to one.
+        vec2 left = 0.5 * (0.5 - phase) * (0.5 - phase);
+        vec2 right = 0.5 * (0.5 + phase) * (0.5 + phase);
+        vec2 middle = 1.0 - left - right;
+        vec3 wx = vec3(left.x, middle.x, right.x);
+        vec3 wy = vec3(left.y, middle.y, right.y);
+
+        // Project the receiver plane to each tap. Account for radial shadow
+        // distortion so a flat snowfield cannot shadow itself at grazing light.
+        vec3 n = mat3(shadowMV) * worldGeoNormal;
+        vec2 slope = -0.5 * shadowProj[2][2] * n.xy
+                   / (vec2(shadowProj[0][0], shadowProj[1][1]) * max(abs(n.z), 0.12)) * sign(n.z);
+        vec2 radial = shadowCoord.xy - 0.5;
+        radial *= inversesqrt(max(dot(radial, radial), 1e-10));
+        vec2 gradient = slope * distortFactor + radial * dot(slope, radial)
+                      * (getShadowDistortionJacobian(distortFactor) - distortFactor);
+        vec3 filtered = vec3(0.0);
+        for (int y = 0; y < 3; ++y) {
+            for (int x = 0; x < 3; ++x) {
+                vec2 uv = (center + vec2(x - 1, y - 1)) / size;
+                float z = receiverDepth + dot(gradient, uv - shadowCoord.xy);
+                float water = 0.0;
+                float w = wx[x] * wy[y];
+                filtered += w * evaluateShadowTap(shadowTex0, shadowTex1, shadowCol0, uv, z, water);
+                isUnderWaterShadow += w * water;
+            }
+        }
+#ifdef WATER_CAUSTICS
+        if (isUnderWaterShadow > 0.05) {
+            filtered += computeWaterCausticsRGB(feetPos + camPos, lightDir, time) * isUnderWaterShadow;
+        }
+#endif
+        return mix(vec3(1.0), filtered, distFade);
+    }
+#endif
 
 #if SHADOW_QUALITY == 0
     // Hard Shadow (still supports colored stained-glass shadows and underwater caustics!)
@@ -267,6 +311,7 @@ float computeContactShadow(
     vec3 viewLightDir,
     mat4 proj,
     mat4 projInv,
+    vec2 jitterUV,
     float dither
 ) {
 #ifndef CONTACT_SHADOWS
@@ -293,11 +338,12 @@ float computeContactShadow(
     for (int i = 0; i < STEPS; i++) {
         if (rayPos.z >= -0.05) break;
         vec3 sc = viewToScreen(rayPos, proj);
+        sc.xy += jitterUV;
         if (sc.x <= 0.002 || sc.x >= 0.998 || sc.y <= 0.002 || sc.y >= 0.998 || sc.z <= 0.0 || sc.z >= 1.0) break;
 
         float sampledDepth = texture(depthTex, sc.xy).r;
         if (sampledDepth < 0.9998 && !isHandDepth(sampledDepth)) { // Ignore sky & hand
-            vec3 sceneView = screenToView(vec3(sc.xy, sampledDepth), projInv);
+            vec3 sceneView = screenToView(vec3(sc.xy - jitterUV, sampledDepth), projInv);
             float zDiff = sceneView.z - rayPos.z;
             if (zDiff > minZDiff && zDiff < thickness) {
                 vec2 edge = smoothstep(vec2(0.0), vec2(0.04), sc.xy)

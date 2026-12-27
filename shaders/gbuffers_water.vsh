@@ -46,7 +46,8 @@ void main() {
     // Gentle physical surface vertex swell on top water faces (never push bottom faces through ceilings)
     if (matId == MAT_WATER && gl_Normal.y > 0.5) {
         vec2 p = mod(cameraPosition.xz, WATER_PERIOD) + feetPos.xz;
-        float swell = waterSwell(p, frameTimeCounter).x;
+        float fade = swellWeight(length(feetPos));
+        float swell = fade > 0.0 ? waterSwell(p, frameTimeCounter).x * fade : 0.0;
         feetPos.y += (swell - 0.045) * WATER_WAVE_HEIGHT;
         viewPos = gbufferModelView * vec4(feetPos, 1.0);
     }
