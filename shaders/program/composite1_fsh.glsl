@@ -10,19 +10,30 @@
 #include "/lib/util/math.glsl"
 #include "/lib/util/space.glsl"
 #include "/lib/atmosphere/sky.glsl"
+#ifndef DIMENSION_NETHER
 #include "/lib/atmosphere/clouds.glsl"
+#endif
+
+#ifndef AETHERIS_NOISETEX_UNIFORM
+#define AETHERIS_NOISETEX_UNIFORM
+uniform sampler2D noisetex;
+#endif
 
 uniform sampler2D colortex0;
 uniform sampler2D colortex2;
 uniform sampler2D colortex3;
 uniform sampler2D depthtex0;
+#ifndef DIMENSION_NETHER
 uniform sampler2D shadowtex0;
 uniform sampler2D shadowcolor0;
+#endif
 
 uniform mat4 gbufferProjectionInverse;
 uniform mat4 gbufferModelViewInverse;
+#ifndef DIMENSION_NETHER
 uniform mat4 shadowModelView;
 uniform mat4 shadowProjection;
+#endif
 
 uniform vec3 cameraPosition;
 uniform vec3 sunPosition;
@@ -77,6 +88,8 @@ vec3 sampleHeatDistortedScene(vec2 uv, float centerDepth, bool isSky, bool isHan
         float srcHeat = 0.0;
         if (tapMat == MAT_FIRE || tapMat == MAT_SOUL_FIRE) {
             srcHeat = 1.0;
+        } else if (tapMat == MAT_LAVA) {
+            srcHeat = 0.62;
         } else if (tapMat == MAT_EMISSIVE_WARM) {
             float em = texture(colortex3, tapUV).a;
             srcHeat = smoothstep(0.55, 0.92, em) * 0.68;
@@ -140,6 +153,7 @@ float integrateHeightFog(float startY, float rayDirY, float dist, float refY, fl
     return lenBelow + lenAbove * exp(-falloff * hMin) * aboveFactor;
 }
 
+#ifndef DIMENSION_NETHER
 // Distort pre-projected orthographic shadow-clip position into shadow screen UVZ
 vec3 shadowClipToScreen(vec3 shadowClipPos) {
     float factor = getShadowDistortionFactor(shadowClipPos.xy);
@@ -254,7 +268,7 @@ void applyUnifiedVolumetricFog(
     float vlBaseGain = vlPhase * vlMood * VL_STRENGTH * 0.00145 * vlCaveGate * vlNearRamp;
 #endif
 
-    vec3 caveFogCol  = vec3(0.028, 0.036, 0.054);
+    vec3 caveFogCol  = vec3(0.008, 0.011, 0.020);
     vec3 baseFogTint = mix(caveFogCol, horizonFogCol, outdoorFactor);
     const float noiseRes = float(noiseTextureResolution);
     vec3 mistWind = vec3(frameTimeCounter * 0.14, 0.0, frameTimeCounter * 0.075);
@@ -463,6 +477,141 @@ vec3 computeVolumetricLight(
 #endif
 #endif
 }
+#endif // !DIMENSION_NETHER
+
+#ifdef DIMENSION_NETHER
+// ------------------------------------------------------------------------------
+// Fantasy 3D Volumetric Nether Atmosphere & Stratified Cavern Mist
+// Renders drifting 3D hardware-noisetex biome mist ribbons, glowing golden-amber
+// molten vapor hovering above the Y=31 lava sea, bioluminescent spore/spirit
+// veil pockets, seamless Nether Roof transition, and exact horizon dissolve!
+// Falls back to fast closed-form analytical height-fog when NETHER_VOLUMETRIC_MIST is OFF.
+// ------------------------------------------------------------------------------
+void applyNetherVolumetricAtmosphere(
+    inout vec3 color,
+    vec3 rayDirWorld,
+    float maxDist,
+    vec3 horizonFogCol,
+    vec3 exactSkyCol,
+    AtmosphereParams atm,
+    float dither
+) {
+    float effDensity = float(NETHER_FOG_DENSITY);
+    if (effDensity <= 0.001) return;
+
+    // Biome atmospheric weight: Basalt slightly smokier, Warped/Soul airy & ethereal
+    float biomeDensMul = 1.0 + atm.netherBasaltWeight * 0.16 - (atm.netherWarpedWeight + atm.netherSoulWeight) * 0.06;
+    float baseExtinct  = 0.0052 * effDensity * biomeDensMul;
+    float borderFog    = smoothstep(far * 0.60, far * 0.94, maxDist);
+
+#ifdef NETHER_VOLUMETRIC_MIST
+    float marchDist = min(maxDist, min(far * 0.96, 175.0));
+    if (marchDist <= 0.05) return;
+
+    const int NETHER_STEPS = 14;
+    const float INV_STEPS = 1.0 / float(NETHER_STEPS);
+    const float noiseRes = float(noiseTextureResolution);
+    float tAnim = mod(frameTimeCounter, 3600.0);
+    // Negative Y drift makes buoyant volcanic mist & magical spore ribbons gently RISE upward!
+    vec3 drift1 = vec3(tAnim * 0.14, -tAnim * 0.22, tAnim * 0.09);
+    vec3 drift2 = vec3(-tAnim * 0.11, -tAnim * 0.34, tAnim * 0.15);
+
+    // Subtle directional forward-glow toward cavern key direction adds painterly aerial depth
+    float cosKey = dot(rayDirWorld, atm.lightDir);
+    float keyPhase = dualPhaseHG(cosKey, 0.56, 0.12, 0.42);
+    float lavaWarmScale = mix(1.0, 0.42, saturate(atm.netherSoulWeight * 0.85 + atm.netherWarpedWeight * 0.45));
+
+    float transmittance = 1.0;
+    vec3 inScatter = vec3(0.0);
+
+    for (int i = 0; i < NETHER_STEPS; i++) {
+        if (transmittance < 0.03) break;
+
+        float f0 = float(i) * INV_STEPS;
+        float f1 = float(i + 1) * INV_STEPS;
+        float s0 = mix(f0, f0 * f0, 0.48);
+        float s1 = mix(f1, f1 * f1, 0.48);
+        float t0 = marchDist * s0;
+        float t1 = marchDist * s1;
+        float dt = t1 - t0;
+        if (dt <= 1e-4) continue;
+        float t = mix(t0, t1, dither);
+
+        vec3 wPos = cameraPosition + rayDirWorld * t;
+
+        // Vertical Nether strata: lava sea vapor (Y=24..52), open mid-cavern, subtle roof thinning (Y>126)
+        float aboveRoof   = smoothstep(124.0, 136.0, wPos.y);
+        float lavaBand    = exp(-abs(wPos.y - 33.0) * 0.080) * (1.0 - aboveRoof);
+        float ceilingBand = smoothstep(92.0, 122.0, wPos.y) * (1.0 - aboveRoof);
+        float roofThin    = mix(1.0, 0.46, aboveRoof);
+
+        // 2-layer hardware 3D animated billowing mist ribbons
+        vec3 mp1 = wPos * vec3(0.022, 0.048, 0.022) + drift1;
+        float n1 = smoothTexNoise3D(noisetex, mp1, noiseRes);
+        float wisp = n1;
+        if (t < 96.0) {
+            float n2 = smoothTexNoise3D(noisetex, wPos * vec3(0.052, 0.088, 0.052) + drift2, noiseRes);
+            wisp = mix(n1, n2, 0.36 * smoothstep(96.0, 36.0, t));
+        }
+
+        // Near-distance ramp keeps immediate foreground crisp while mid/far caverns gain lush depth
+        float nearRamp   = smoothstep(3.5, 18.0, t);
+        float ribbonDens = smoothstep(0.36, 0.84, wisp) * (0.0046 + 0.0052 * lavaBand) * effDensity * biomeDensMul * nearRamp * roofThin;
+        float baseDens   = baseExtinct * (0.72 + 0.38 * lavaBand + 0.16 * ceilingBand) * roofThin;
+        float stepDens   = baseDens + ribbonDens;
+
+        // Multi-layered painterly fantasy scatter tint
+        vec3 stepCol = mix(atm.netherMistCol, horizonFogCol, 0.42);
+        // Warm molten golden-amber vapor hovering above the lava sea
+        stepCol += atm.netherLavaGlow * (0.20 * lavaBand * lavaWarmScale * (0.65 + 0.70 * wisp));
+        // Soft directional cavern glow gives silhouettes depth
+        stepCol += atm.netherKeyCol * (keyPhase * 0.13 * (0.45 + 0.55 * wisp) * (1.0 - aboveRoof * 0.5));
+        // Subtle darker plum/indigo canopy depth near ceiling
+        stepCol = mix(stepCol, atm.skyZenith * 1.15, ceilingBand * 0.38);
+
+#ifdef NETHER_BIOLUMINESCENCE
+        // Glowing fantasy mist crests (aqua-violet wisps in Warped, rose-gold in Crimson, spectral cyan in Soul)
+        float crestGlow = smoothstep(0.60, 0.90, wisp) * nearRamp;
+        vec3 veilTint = mix(atm.netherAuroraA, atm.netherAuroraB, smoothstep(42.0, 110.0, wPos.y));
+        float veilStr = mix(0.08, 0.22, saturate(atm.netherWarpedWeight + atm.netherSoulWeight * 0.90 + atm.netherCrimsonWeight * 0.55));
+        stepCol += veilTint * (crestGlow * veilStr);
+#endif
+
+        // Smooth transition on open Nether Roof
+        stepCol = mix(stepCol, horizonFogCol, aboveRoof * 0.65);
+
+        float stepTrans = exp(-stepDens * dt);
+        inScatter += transmittance * stepCol * (1.0 - stepTrans);
+        transmittance *= stepTrans;
+    }
+
+    // Exact analytical tail beyond marchDist
+    if (maxDist > marchDist) {
+        float remDist = maxDist - marchDist;
+        float startY  = cameraPosition.y + rayDirWorld.y * marchDist;
+        float hInt    = integrateHeightFog(startY, rayDirWorld.y, remDist, 32.0, 0.018);
+        float remOpt  = baseExtinct * (0.62 * remDist + 0.38 * hInt);
+        float remTrans = exp(-remOpt);
+        inScatter += transmittance * horizonFogCol * (1.0 - remTrans);
+        transmittance *= remTrans;
+    }
+
+    color = color * transmittance + inScatter;
+    color = mix(color, exactSkyCol, borderFog);
+#else
+    // Fast closed-form analytical height-stratified Nether fog fallback (LOW preset)
+    float lavaInt = integrateHeightFog(cameraPosition.y, rayDirWorld.y, maxDist, 32.0, 0.045);
+    float optDepth = baseExtinct * (0.68 * maxDist + 0.52 * lavaInt);
+    float expFog = 1.0 - exp(-optDepth);
+    float lavaShare = saturate(lavaInt / max(maxDist, 1.0));
+    float lavaWarmScale = mix(1.0, 0.42, saturate(atm.netherSoulWeight * 0.85 + atm.netherWarpedWeight * 0.45));
+    vec3 analTint = mix(atm.netherMistCol, horizonFogCol, 0.50)
+                  + atm.netherLavaGlow * (0.18 * lavaShare * lavaWarmScale);
+    float totalFog = saturate(max(expFog, borderFog));
+    color = mix(color, mix(analTint, exactSkyCol, borderFog), totalFog);
+#endif
+}
+#endif // DIMENSION_NETHER
 
 void main() {
     float depth = texture(depthtex0, texcoord).r;
@@ -481,9 +630,12 @@ void main() {
     vec3 sunDir  = viewDirToWorld(safeNormalize(sunPosition), gbufferModelViewInverse);
     vec3 moonDir = viewDirToWorld(safeNormalize(moonPosition), gbufferModelViewInverse);
     AtmosphereParams atm = computeAtmosphereParams(sunDir, moonDir, rainStrength, thunderStrength);
+    atm = applyNetherBiomeMood(atm, fogColor);
 
+#ifndef DIMENSION_NETHER
     vec3 fogGodrays = vec3(0.0);
     bool integratedVL = false;
+#endif
 
     // --------------------------------------------------------------------------
     // 1. Immersion Fluids (Underwater / Lava / Powder Snow) OR Atmospheric Fog
@@ -503,44 +655,52 @@ void main() {
             float snowDist = isSky ? far : dist;
             float snowFog = 1.0 - exp(-snowDist * 0.65);
             color = mix(color, vec3(0.68, 0.80, 0.94), snowFog);
-        } else if (!isSky && FOG_DENSITY > 0.001) {
-            // Exact y=0 horizon sky match ensures distant sea & mountains dissolve seamlessly into sky!
+        } else if (!isSky) {
+            // Exact y=0 horizon sky match ensures distant terrain dissolves seamlessly into sky!
             vec3 horizonDir = safeNormalize(vec3(worldDir.x, 0.0, worldDir.z));
             vec3 horizonFogCol = computeSkyColor(horizonDir, atm, frameTimeCounter, moonPhase, false);
 
-#ifdef VOLUMETRIC_FOG
-            // Unified 3D Raymarched Volumetric Fog + Integrated Crepuscular Godrays
-            applyUnifiedVolumetricFog(color, fogGodrays, worldDir, dist, isSky, horizonFogCol, atm, dither);
-            integratedVL = true;
+#ifdef DIMENSION_NETHER
+            vec3 exactSkyCol = computeSkyColor(worldDir, atm, frameTimeCounter, moonPhase, false);
+            applyNetherVolumetricAtmosphere(color, worldDir, dist, horizonFogCol, exactSkyCol, atm, dither);
 #else
-            // Exact Closed-Form Analytical Height Fog fallback when VOLUMETRIC_FOG is toggled OFF
-            float baseDensity = mix(0.0017, 0.0068, atm.rainFactor) * FOG_DENSITY;
-            baseDensity *= mix(1.0, 1.48, atm.sunsetFactor);
+            if (FOG_DENSITY > 0.001) {
+#ifdef VOLUMETRIC_FOG
+                // Unified 3D Raymarched Volumetric Fog + Integrated Crepuscular Godrays
+                applyUnifiedVolumetricFog(color, fogGodrays, worldDir, dist, isSky, horizonFogCol, atm, dither);
+                integratedVL = true;
+#else
+                // Exact Closed-Form Analytical Height Fog fallback when VOLUMETRIC_FOG is toggled OFF
+                float baseDensity = mix(0.0017, 0.0068, atm.rainFactor) * FOG_DENSITY;
+                baseDensity *= mix(1.0, 1.48, atm.sunsetFactor);
 
-            float eyeSky = float(eyeBrightnessSmooth.y) / 240.0;
-            float caveFactor = smoothstep(0.05, 0.45, eyeSky);
-            vec3 caveFogCol = vec3(0.024, 0.030, 0.046);
-            vec3 fogBaseCol = mix(caveFogCol, horizonFogCol, caveFactor);
+                float eyeSky = float(eyeBrightnessSmooth.y) / 240.0;
+                float caveFactor = smoothstep(0.05, 0.45, eyeSky);
+                vec3 caveFogCol = vec3(0.007, 0.010, 0.018);
+                vec3 fogBaseCol = mix(caveFogCol, horizonFogCol, caveFactor);
 
-            // Subtle directional solar Mie in-scattering gives analytical fog natural atmospheric glow
-            float cosSun = dot(worldDir, atm.lightDir);
-            float mieTint = phaseHG(cosSun, 0.62) * (0.14 + 0.24 * atm.sunsetFactor) * (1.0 - atm.rainFactor * 0.72) * caveFactor;
-            vec3 scatterCol = fogBaseCol + atm.directColor * mieTint + atm.skySunsetTint * 0.16 * caveFactor;
+                // Subtle directional solar Mie in-scattering gives analytical fog natural atmospheric glow
+                float cosSun = dot(worldDir, atm.lightDir);
+                float mieTint = phaseHG(cosSun, 0.62) * (0.14 + 0.24 * atm.sunsetFactor) * (1.0 - atm.rainFactor * 0.72) * caveFactor;
+                vec3 scatterCol = fogBaseCol + atm.directColor * mieTint + atm.skySunsetTint * 0.16 * caveFactor;
 
-            float heightInt = integrateHeightFog(cameraPosition.y, worldDir.y, dist, 62.0, 0.018);
-            float optDepth  = baseDensity * mix(0.45, 1.0, caveFactor) * (0.42 * dist + 0.58 * heightInt);
-            float expFog    = 1.0 - exp(-optDepth);
-            float borderFog = smoothstep(far * 0.64, far * 0.95, dist);
-            float totalFog  = saturate(max(expFog, borderFog));
-            color = mix(color, mix(scatterCol, fogBaseCol, borderFog), totalFog);
+                float heightInt = integrateHeightFog(cameraPosition.y, worldDir.y, dist, 62.0, 0.018);
+                float optDepth  = baseDensity * mix(0.45, 1.0, caveFactor) * (0.42 * dist + 0.58 * heightInt);
+                float expFog    = 1.0 - exp(-optDepth);
+                float borderFog = smoothstep(far * 0.64, far * 0.95, dist);
+                float totalFog  = saturate(max(expFog, borderFog));
+                color = mix(color, mix(scatterCol, fogBaseCol, borderFog), totalFog);
+#endif
+            }
 #endif
         }
     }
 
     // --------------------------------------------------------------------------
-    // 2. Terrain-Occluded 3D Volumetric Clouds (Flying In/Above Clouds & Peaks!)
+    // 2. Terrain-Occluded 3D Volumetric Clouds (Overworld Flying In/Above Clouds!)
     // Zero-cost 3-op skip for 99% of ground pixels; soft mountain depth feathering!
     // --------------------------------------------------------------------------
+#ifndef DIMENSION_NETHER
 #ifdef VOLUMETRIC_CLOUDS
     if (!isHand && !isSky && isEyeInWater == 0) {
         if (rayMightHitClouds(worldDir, cameraPosition, dist, atm.rainFactor)) {
@@ -564,6 +724,7 @@ void main() {
             color += computeVolumetricLight(worldDir, dist, isSky, atm, dither);
         }
     }
+#endif
 
     // Respect blindness / darkness potion effects cleanly
     if (blindness > 0.001) {

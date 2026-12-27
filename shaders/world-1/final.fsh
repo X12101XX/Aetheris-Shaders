@@ -1,2 +1,3 @@
 #version 330 compatibility
-#include "/program/vanilla/final_fsh.glsl"
+#define DIMENSION_NETHER
+#include "/program/final_fsh.glsl"

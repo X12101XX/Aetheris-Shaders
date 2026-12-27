@@ -53,23 +53,22 @@ void main() {
                   + torchCol * blockLight
                   + vec3(0.03) * float(END_BRIGHTNESS);
 #elif defined(DIMENSION_NETHER)
-    float soulBiomeMask = smoothstep(0.04, 0.14, min(fogColor.g, fogColor.b) - fogColor.r);
     vec3 warmTorch = mix(vec3(1.0, 0.72, 0.42), vec3(1.0, 0.54, 0.20), clamp(BLOCKLIGHT_WARMTH * 0.65, 0.0, 1.0));
-    vec3 torchCol = mix(warmTorch, vec3(0.14, 0.92, 1.45), soulBiomeMask * 0.88) * 2.5;
-    // Gently lift ultra-dark low-saturation smoke particles toward atmospheric volcanic ash-grey (no muddy brown!)
+    vec3 torchCol = mix(warmTorch, vec3(0.58, 0.88, 1.12), atm.netherSoulWeight * 0.16) * 2.5;
+    // Keep dark smoke & basalt ash particles crisp atmospheric silver-ash (never muddy brown!)
     float isDarkSmoke = (1.0 - smoothstep(0.10, 0.30, sat)) * (1.0 - smoothstep(0.16, 0.46, lum));
-    albedo = mix(albedo, max(albedo, vec3(0.11, 0.11, 0.125)), isDarkSmoke * 0.78);
-    vec3 netherAmb = mix(atm.ambientGround, atm.ambientSky, 0.55);
-    vec3 ashAmb = mix(netherAmb, vec3(luminance(netherAmb)) * vec3(0.92, 0.96, 1.04), isDarkSmoke * 0.65);
-    vec3 lighting = ashAmb * (INV_PI * 1.25)
+    albedo = mix(albedo, max(albedo, vec3(0.11, 0.11, 0.13)), isDarkSmoke * 0.78);
+    vec3 netherAmb = mix(atm.ambientGround, atm.ambientSky, 0.55) + atm.netherKeyCol * 0.28;
+    vec3 ashAmb = mix(netherAmb, vec3(luminance(netherAmb)) * vec3(0.92, 0.96, 1.06), isDarkSmoke * 0.68);
+    vec3 lighting = ashAmb * (INV_PI * 1.02)
                   + torchCol * blockLight
-                  + vec3(0.045) * float(NETHER_BRIGHTNESS);
+                  + vec3(0.020) * float(NETHER_BRIGHTNESS);
 #else
     float skyLight = safePow(lmcoord.y, 1.35);
     vec3 torchCol = mix(vec3(1.0, 0.72, 0.42), vec3(1.0, 0.54, 0.20), clamp(BLOCKLIGHT_WARMTH * 0.65, 0.0, 1.0)) * 2.5;
     vec3 lighting = (atm.ambientSky * 0.95 + atm.directColor * 0.36) * (skyLight * INV_PI)
                   + torchCol * blockLight
-                  + vec3(0.055);
+                  + vec3(0.020);
 #endif
 
     // Bright saturated particles (flames, embers, fireflies, dragon breath, portal wisps, spores) bloom vividly
@@ -79,6 +78,13 @@ void main() {
     float glowScale = 1.6;
 #endif
     float selfGlow = smoothstep(0.40, 0.88, max(lum, maxC * 0.82)) * smoothstep(0.20, 0.65, sat) * EMISSIVE_INTENSITY * glowScale;
+#ifdef DIMENSION_NETHER
+#ifdef NETHER_BIOLUMINESCENCE
+    // Dreamy bioluminescent sparkle on Nether Crimson/Warped spores, soul wisps & drifting embers
+    float sporeSparkle = smoothstep(0.24, 0.68, maxC) * smoothstep(0.28, 0.70, sat) * (1.0 - isDarkSmoke);
+    selfGlow = max(selfGlow, sporeSparkle * EMISSIVE_INTENSITY * 1.85);
+#endif
+#endif
 
     vec3 finalCol = albedo * lighting + albedo * selfGlow;
     outColor = vec4(max(finalCol, vec3(0.0)), tex.a);

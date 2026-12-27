@@ -14,6 +14,8 @@ screen.WATER = Water & Hybrid RT Reflections
 screen.WATER.comment = Configure biome-aware water, waves, caustics, hybrid world-space RT + SSR reflections & puddles.
 screen.WORLD = World & Materials
 screen.WORLD.comment = Configure waving foliage, Auto-PBR, LabPBR support, micro-normals & ore glow.
+screen.NETHER = Fantasy Nether
+screen.NETHER.comment = Configure 5-biome fantasy Nether atmosphere, 3D volumetric cavern mist & bioluminescence.
 screen.POST = Post-Processing & Color
 screen.POST.comment = Configure TAA, sharpening, HDR bloom, filmic tone mapping & color grading.
 
@@ -97,6 +99,17 @@ option.LABPBR_SUPPORT = LabPBR 1.3 Texture Packs
 option.PROCEDURAL_NORMALS = Micro-Relief Bump Mapping
 option.BUMP_STRENGTH = Bump Strength
 option.GLOWING_ORES = Subtle Glowing Ores
+
+option.NETHER_BRIGHTNESS = Nether Brightness
+option.NETHER_BRIGHTNESS.comment = Adjusts overall ambient luminance and atmospheric glow across the Nether.
+option.NETHER_FOG_DENSITY = Nether Mist Density
+option.NETHER_FOG_DENSITY.comment = Controls the thickness of volumetric cavern haze and glowing lava-sea vapor in the Nether.
+option.NETHER_VOLUMETRIC_MIST = 3D Volumetric Cavern Mist
+option.NETHER_VOLUMETRIC_MIST.comment = Raymarches drifting 3D biome mist ribbons & lava vapor across Nether caverns. Disable for lightweight height fog.
+option.NETHER_BIOME_ATMOSPHERE = 5-Biome Fantasy Atmosphere
+option.NETHER_BIOME_ATMOSPHERE.comment = Smoothly adapts Nether lighting, mist & sky across Wastes, Crimson, Warped, Soul Sand Valley & Basalt Deltas.
+option.NETHER_BIOLUMINESCENCE = Bioluminescent Flora & Astral Veils
+option.NETHER_BIOLUMINESCENCE.comment = Adds pulsing bioluminescent veins on Crimson/Warped stems, glowing fungal accents, vivid spores & ethereal sky ribbons.
 
 option.TAA_ENABLED = Temporal Anti-Aliasing (TAA)
 option.CAS_SHARPENING = Adaptive Sharpening (CAS)

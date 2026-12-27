@@ -13,6 +13,8 @@ const int shadowcolor0Format = RGBA8;
 const int shadowcolor1Format = RGBA16F;
 */
 const bool colortex4Clear = false;
+const bool colortex6MipmapEnabled = true;
+const bool colortex7MipmapEnabled = true;
 
 #define DIMENSION_OVERWORLD
 #include "/program/composite_fsh.glsl"

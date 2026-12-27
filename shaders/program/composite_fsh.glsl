@@ -8,10 +8,12 @@
 #include "/lib/util/math.glsl"
 #include "/lib/util/space.glsl"
 #include "/lib/atmosphere/sky.glsl"
-#include "/lib/atmosphere/clouds.glsl"
 #include "/lib/lighting/pbr.glsl"
 #include "/lib/water/water.glsl"
+#ifndef DIMENSION_NETHER
+#include "/lib/atmosphere/clouds.glsl"
 #include "/lib/lighting/raytrace.glsl"
+#endif
 
 uniform sampler2D colortex0;
 uniform sampler2D colortex5;
@@ -19,18 +21,22 @@ uniform sampler2D colortex6;
 uniform sampler2D colortex7;
 uniform sampler2D depthtex0;
 uniform sampler2D depthtex1;
+#ifndef DIMENSION_NETHER
 uniform sampler2D shadowtex1;
 uniform sampler2D shadowcolor0;
 uniform sampler2D shadowcolor1;
+#endif
 
 uniform mat4 gbufferProjection;
 uniform mat4 gbufferProjectionInverse;
 uniform mat4 gbufferModelView;
 uniform mat4 gbufferModelViewInverse;
+#ifndef DIMENSION_NETHER
 uniform mat4 shadowModelView;
 uniform mat4 shadowModelViewInverse;
 uniform mat4 shadowProjection;
 uniform mat4 shadowProjectionInverse;
+#endif
 
 uniform vec3 cameraPosition;
 uniform vec3 sunPosition;
@@ -52,7 +58,7 @@ layout(location = 0) out vec4 outColor;
 float sampleWaterShadow(vec3 feetPos, vec3 geoN, float dither) {
 #ifdef DIMENSION_NETHER
     return 0.0;
-#endif
+#else
     float distSq = dot(feetPos.xz, feetPos.xz);
     float fadeStart = shadowDistance * 0.82;
     float distFade = 1.0 - smoothstep(fadeStart * fadeStart, shadowDistance * shadowDistance, distSq);
@@ -68,6 +74,7 @@ float sampleWaterShadow(vec3 feetPos, vec3 geoN, float dither) {
     float d = texture(shadowtex1, clamp(sc.xy + jitter, vec2(0.001), vec2(0.999))).r;
     float lit = sc.z - 0.00045 * max(distortFactor, 0.15) <= d ? 1.0 : 0.0;
     return mix(1.0, lit, distFade);
+#endif
 }
 
 void main() {
@@ -222,6 +229,7 @@ void main() {
             vec3 envRefl = vec3(0.0);
             if (ssr.a < 0.995) {
                 vec4 worldRT = vec4(0.0);
+#ifndef DIMENSION_NETHER
 #ifdef RT_REFLECTIONS
                 worldRT = traceWorldShadowReflection(
                     shadowtex1, shadowcolor0, shadowcolor1,
@@ -229,13 +237,16 @@ void main() {
                     shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, dither
                 );
 #endif
+#endif
                 vec3 skyRefl = vec3(0.0);
                 if (worldRT.a < 0.995) {
                     skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, true) * skyVis;
+#ifndef DIMENSION_NETHER
                     if (worldRefl.y > 0.015 && skyVis > 0.08) {
                         vec4 reflClouds = renderFastCloudReflection(worldRefl, worldPos, atm, frameTimeCounter);
                         skyRefl = skyRefl * (1.0 - reflClouds.a) + reflClouds.rgb * skyVis;
                     }
+#endif
                     skyRefl += atm.ambientGround * 0.14 * (1.0 - skyVis)
                              + vec3(1.0, 0.62, 0.28) * safePow(blockLight, 2.2) * 0.28 * (1.0 - skyVis * 0.7);
                 }
@@ -310,16 +321,29 @@ void main() {
     vec3 transmitted = bgColor * mix(vec3(1.0), tint * 1.18, clamp(opacity * 1.15, 0.15, 0.92));
 
     vec3 hemiAmb = mix(atm.ambientGround, atm.ambientSky, N.y * 0.5 + 0.5) * ambScale;
+#ifdef DIMENSION_NETHER
+    vec3 transTorchCol = mix(vec3(1.0, 0.65, 0.32), vec3(0.58, 0.88, 1.12), atm.netherSoulWeight * 0.16);
+    vec3 surfLight = hemiAmb * skyVis
+                   + atm.netherKeyCol * saturate(dot(N, atm.lightDir) * 0.70 + 0.30) * (INV_PI * 0.65)
+                   + transTorchCol * safePow(blockLight, 2.2) * 1.85
+                   + vec3(0.035) * float(NETHER_BRIGHTNESS);
+#else
     vec3 surfLight = hemiAmb * skyVis
                    + atm.directColor * saturate(dot(N, atm.lightDir)) * shadowVis * directVis * 0.55
                    + vec3(1.0, 0.65, 0.32) * safePow(blockLight, 2.2) * 1.8
                    + vec3(0.025);
+#endif
 
     vec3 surfaceCol = tint * surfLight;
 
     if (matId == MAT_ICE || matId == MAT_SLIME) {
+#ifdef DIMENSION_NETHER
+        float sss = 0.24 + 0.32 * saturate(dot(N, atm.lightDir) * 0.5 + 0.5);
+        surfaceCol += tint * (atm.netherKeyCol * 0.28 + atm.netherLavaGlow * 0.12) * sss * INV_PI;
+#else
         float sss = safePow(saturate(dot(worldV, -atm.lightDir)), 3.0) * 0.45 + 0.18;
         surfaceCol += tint * atm.directColor * shadowVis * directVis * sss * 0.45;
+#endif
     }
 
     // Deep Swirling Multi-Octave Dimensional Nether Portal Vortex
@@ -361,6 +385,7 @@ void main() {
     vec3 envRefl = vec3(0.0);
     if (ssr.a < 0.995) {
         vec4 worldRT = vec4(0.0);
+#ifndef DIMENSION_NETHER
 #ifdef RT_REFLECTIONS
         worldRT = traceWorldShadowReflection(
             shadowtex1, shadowcolor0, shadowcolor1,
@@ -368,11 +393,20 @@ void main() {
             shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, dither
         );
 #endif
+#endif
         vec3 skyRefl = vec3(0.0);
         if (worldRT.a < 0.995) {
+#ifdef DIMENSION_NETHER
+            float lavaProx = exp(-max(worldPos.y - 31.0, 0.0) * 0.024) * smoothstep(130.0, 118.0, worldPos.y);
+            vec3 nSky = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, true);
+            vec3 lavaRefl = atm.netherLavaGlow * (0.14 + 0.32 * lavaProx);
+            skyRefl = mix(lavaRefl, max(nSky, atm.ambientSky * 0.32 * INV_PI), smoothstep(-0.35, 0.40, worldRefl.y))
+                    + transTorchCol * safePow(blockLight, 2.1) * 0.36;
+#else
             skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, false) * skyVis
                     + atm.ambientGround * 0.14 * (1.0 - skyVis)
                     + vec3(1.0, 0.62, 0.28) * safePow(blockLight, 2.2) * 0.25 * (1.0 - skyVis * 0.6);
+#endif
         }
         envRefl = mix(skyRefl, worldRT.rgb, worldRT.a);
     }
@@ -380,7 +414,11 @@ void main() {
 
     vec3 H = safeNormalize(worldV + atm.lightDir);
     float spec = distributionGGX(max(dot(N, H), 0.0), 0.06) * fresnel * max(dot(N, atm.lightDir), 0.0);
+#ifdef DIMENSION_NETHER
+    vec3 specCol = atm.netherKeyCol * min(spec, 5.0) * 0.42;
+#else
     vec3 specCol = atm.directColor * min(spec, 12.0) * shadowVis * directVis;
+#endif
 
     vec3 baseBlend = mix(transmitted, surfaceCol, isPortal ? max(opacity, 0.78) : opacity * 0.85);
     vec3 finalCol = mix(baseBlend, refl, saturate(fresnel * (isPortal ? 0.16 : 0.72))) + specCol;

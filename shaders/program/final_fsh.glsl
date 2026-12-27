@@ -232,9 +232,9 @@ void main() {
     // 4. Dimension-Aware Exposure Balance + Filmic Tone Mapping
     float dimExposure = 1.0;
 #ifdef DIMENSION_NETHER
-    dimExposure = 1.08;
+    dimExposure = 0.96;
 #elif defined(DIMENSION_END)
-    dimExposure = 1.06;
+    dimExposure = 1.00;
 #endif
     vec3 color = applyToneMap(hdrColor * dimExposure);
 
