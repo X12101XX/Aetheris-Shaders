@@ -148,9 +148,11 @@ void evaluateScreenSpaceBounceGI(
 
 void main() {
     outClearTrans = vec4(0.0);
+#ifndef DIMENSION_NETHER
     mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
                                        float(shadowMapResolution));
     mat4 shadowInv = stableShadowInverse(shadowModelView, shadowView, shadowModelViewInverse);
+#endif
     vec4 scene = texture(colortex0, texcoord);
     vec3 color = scene.rgb;
     float depth = texture(depthtex0, texcoord).r;

@@ -125,9 +125,11 @@ vec4 bilateralFilterColoredLight(vec2 uv, float centerDepth, vec3 centerViewGeoN
 }
 
 void main() {
+#ifndef DIMENSION_NETHER
     mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
                                        float(shadowMapResolution));
     mat4 shadowInv = stableShadowInverse(shadowModelView, shadowView, shadowModelViewInverse);
+#endif
     float depth = texture(depthtex0, texcoord).r;
     vec4 normData = texture(colortex1, texcoord);
     vec4 matLight = texture(colortex2, texcoord);

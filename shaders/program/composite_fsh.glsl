@@ -59,9 +59,11 @@ layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec2 outShadowHistory;
 
 void main() {
+#ifndef DIMENSION_NETHER
     mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
                                        float(shadowMapResolution));
     mat4 shadowInv = stableShadowInverse(shadowModelView, shadowView, shadowModelViewInverse);
+#endif
     vec4 background = texture(colortex0, texcoord);
     vec3 bgColor = background.rgb;
     vec4 transData = texture(colortex7, texcoord);
@@ -135,6 +137,7 @@ void main() {
 
     float shadowVis = 1.0;
     float playerOcclusion = 0.0;
+#ifndef DIMENSION_NETHER
     if (directVis > 0.0) {
         shadowVis = sampleTranslucentShadow(shadowtex1, shadowcolor1, frontFeet, worldGeoN,
                                             shadowView, shadowProjection, playerOcclusion);
@@ -145,6 +148,7 @@ void main() {
                                         -1.0, historyWeight, frameCounter);
         outShadowHistory = vec2(shadowVis, frontView.z);
     }
+#endif
     float playerVis = 1.0 - playerOcclusion;
 
     // --------------------------------------------------------------------------
