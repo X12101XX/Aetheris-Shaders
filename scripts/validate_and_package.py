@@ -318,6 +318,32 @@ def run_static_audits() -> list:
                         f"shaders.properties ({prof_name}): '{tok}' used as boolean toggle but '{opt}' is a value option"
                     )
 
+    # 2b. Iris strict single-space directive checks (image.* and bufferObject.*)
+    for raw_line in p_src.splitlines():
+        s = raw_line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        k = k.strip()
+        v = v.strip()
+        if k.startswith("image."):
+            parts = v.split(" ")
+            if "" in parts:
+                errors.append(f"shaders.properties ({k}): multiple consecutive spaces break Iris value.split(' '): {v!r}")
+            elif len(parts) not in (7, 8, 9):
+                errors.append(f"shaders.properties ({k}): expected 7/8/9 tokens, got {len(parts)}: {v!r}")
+            elif len(parts) == 9 and parts[5].lower() == "false":
+                # 3D absolute image: verify integer dimensions
+                for dim_tok in parts[6:9]:
+                    if not dim_tok.isdigit():
+                        errors.append(f"shaders.properties ({k}): non-integer 3D dimension {dim_tok!r}")
+        elif k.startswith("bufferObject."):
+            parts = v.split(" ")
+            if "" in parts:
+                errors.append(f"shaders.properties ({k}): multiple consecutive spaces break Iris value.split(' '): {v!r}")
+            elif len(parts) not in (1, 2, 4):
+                errors.append(f"shaders.properties ({k}): unexpected token count {len(parts)}: {v!r}")
+
     miss_s = prop_opts - defined
     if miss_s:
         errors.append(f"Options in shaders.properties missing in settings.glsl: {sorted(miss_s)}")
