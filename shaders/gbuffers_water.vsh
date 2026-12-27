@@ -4,7 +4,7 @@
 // ==============================================================================
 
 #include "/lib/settings.glsl"
-#include "/lib/util/math.glsl"
+#include "/lib/water/waves.glsl"
 
 in vec4 mc_Entity;
 
@@ -44,12 +44,9 @@ void main() {
 
 #ifdef WATER_WAVES
     // Gentle physical surface vertex swell on top water faces (never push bottom faces through ceilings)
-    // 40*TAU is an exact integer multiple of both 2*PI/0.75 and 2*PI/0.85 -> seamless far from world origin!
     if (matId == MAT_WATER && gl_Normal.y > 0.5) {
-        vec3 wp = mod(feetPos + cameraPosition, 40.0 * TAU);
-        float wt = mod(frameTimeCounter, 3600.0);
-        float swell = sin(wp.x * 0.75 + wt * 1.8) * 0.032
-                    + cos(wp.z * 0.85 - wt * 1.55) * 0.026;
+        vec2 p = mod(cameraPosition.xz, WATER_PERIOD) + feetPos.xz;
+        float swell = waterSwell(p, frameTimeCounter).x;
         feetPos.y += (swell - 0.045) * WATER_WAVE_HEIGHT;
         viewPos = gbufferModelView * vec4(feetPos, 1.0);
     }

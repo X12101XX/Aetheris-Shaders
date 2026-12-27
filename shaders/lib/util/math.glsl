@@ -172,17 +172,24 @@ vec2 periodicGradient(vec2 cell) {
     return g * inversesqrt(max(dot(g, g), 1e-6));
 }
 
-float gradientNoise2D(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
+// Value in x, analytic derivatives in yz. Scalar callers can discard the slope.
+vec3 gradientNoiseWithSlope(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 a = periodicGradient(i);
+    vec2 b = periodicGradient(i + vec2(1,0));
+    vec2 c = periodicGradient(i + vec2(0,1));
+    vec2 d = periodicGradient(i + 1.0);
+    vec4 h = vec4(dot(a,f), dot(b,f-vec2(1,0)), dot(c,f-vec2(0,1)), dot(d,f-1.0));
     vec2 u = f*f*f * (f * (6.0*f - 15.0) + 10.0);
-    vec2 x = vec2(1.0, 0.0);
-    vec2 y = vec2(0.0, 1.0);
-    float a = dot(periodicGradient(i), f);
-    float b = dot(periodicGradient(i+x), f-x);
-    float c = dot(periodicGradient(i+y), f-y);
-    float d = dot(periodicGradient(i+1.0), f-1.0);
-    return mix(mix(a,b,u.x), mix(c,d,u.x), u.y);
+    vec2 du = 30.0 * f*f * (f-1.0)*(f-1.0);
+    vec2 rows = mix(h.xz, h.yw, u.x);
+    vec2 slope = mix(mix(a,b,u.x), mix(c,d,u.x), u.y)
+               + du * vec2(mix(h.y-h.x, h.w-h.z, u.y), rows.y-rows.x);
+    return vec3(mix(rows.x, rows.y, u.y), slope);
+}
+
+float gradientNoise2D(vec2 p) {
+    return gradientNoiseWithSlope(p).x;
 }
 
 float valueNoise2D(vec2 p) {

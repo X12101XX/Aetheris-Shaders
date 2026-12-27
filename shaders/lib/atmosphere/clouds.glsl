@@ -54,7 +54,7 @@ float sampleCloudBase(vec3 pos, float heightFrac, float time, float coverage, fl
     float localTop = mix(0.37, 0.78, cloudType) + 0.22 * storm;
     float anvil = storm * smoothstep(0.65, 0.82, h);
     float crown = smoothstep(0.27, localTop, h);
-    float threshold = mix(0.71, 0.32, coverage) + 0.095 * crown - 0.19 * anvil;
+    float threshold = mix(0.71, 0.32, coverage) + 0.067 * (1.0 - rainFactor) + 0.095 * crown - 0.19 * anvil;
     float baseNoise = macro * 0.56 + cellBillow * 0.31 + weather * 0.13;
     float towers = smoothstep(threshold, threshold + 0.20, baseNoise);
     towers *= 1.0 - smoothstep(localTop * mix(0.53, 0.90, anvil), localTop, h);
@@ -63,7 +63,7 @@ float sampleCloudBase(vec3 pos, float heightFrac, float time, float coverage, fl
     float stratus = (1.0 - smoothstep(0.025, 0.17, weather)) * (0.42 + 0.24 * macro);
     float rolls = smoothstep(0.57, 0.87, cellRaw + 0.32 * (macro - 0.5));
     float sc = rolls * (1.0 - cloudType) * smoothstep(0.12, 0.32, weather);
-    float low = max(stratus, sc) * (1.0 - smoothstep(0.15, 0.30 + 0.14 * rolls, h));
+    float low = mix(0.43, 1.0, rainFactor) * max(stratus, sc) * (1.0 - smoothstep(0.15, 0.30 + 0.14 * rolls, h));
 
     // Mammatus hang below the storm base. Only sample pockets near that base.
     float floorH = 0.025 + 0.17 * storm;
@@ -169,7 +169,7 @@ float getCloudShadow(vec3 worldPos, vec3 lightDir, float time, float rainStrengt
         float tP = (CLOUD_ALTITUDE + 240.0 - worldPos.y) / max(lightDir.y, 0.20);
         if (tP >= 0.0 && tP <= 3200.0) {
             vec2 pp = cloudPlaneUV(worldPos.xz + lightDir.xz * tP, time, 5.2);
-            shadow *= 1.0 - 0.16 * smoothstep(0.35, 0.85, cloudFront(pp)) - 0.12 * rainStrength;
+            shadow *= 1.0 - 0.10 * smoothstep(0.66, 0.92, cloudFront(pp)) - 0.12 * rainStrength;
         }
     }
 #endif
@@ -190,6 +190,49 @@ float cloudCells(vec2 uv, float radius) {
         d2 = min(d2, dot(d,d));
     }
     return 1.0 - smoothstep(0.02, radius * radius, d2);
+}
+
+// A single isolated formation per selected weather cell. Keep its entire
+// silhouette inside the cell so panning across a boundary cannot cut it off.
+vec4 specialCloud(vec2 p, AtmosphereParams a, vec3 lit, float warp) {
+    vec2 cell = floor(p + 0.5);
+    vec2 seed = hash22(cell + vec2(33.7, 15.2));
+    vec2 q = p - cell - (seed - 0.5) * 0.24;
+    float tilt = (seed.y - 0.5) * 0.55;
+    q.y += tilt * q.x;
+    q *= mix(1.0, 1.32, seed.y);
+    float choice = hash12(cell + vec2(62.4, 8.3));
+    if (choice > 0.61 || abs(q.x) > 0.37 || abs(q.y) > 0.25) return vec4(0.0);
+
+    float glow = 0.32 * a.dayFactor + a.sunsetFactor + 0.16 * a.nightFactor;
+    if (choice < 0.32) {
+        // Staggered lens caps, each with a cool belly and a sunlit lip.
+        vec4 stack = vec4(0.0);
+        for (int i = 0; i < 3; i++) {
+            float level = float(i);
+            vec2 uv = (q - vec2(0.017, 0.056) * (level - 1.0))
+                    / vec2(0.30 - 0.057 * level, 0.061 - level * 0.008);
+            uv.y += 0.22 * uv.x * uv.x + warp * 0.16;
+            float r = dot(uv,uv);
+            float mask = 1.0 - smoothstep(0.63, 1.08, r);
+            vec3 color = lit * (0.67 + 0.30 * smoothstep(-0.5,0.65,uv.y));
+            color += mix(vec3(0.32,0.46,1.0),vec3(1.0,0.54,0.27),level * 0.5)
+                   * glow * smoothstep(0.32,0.89,r);
+            stack.rgb = mix(stack.rgb, color, mask);
+            stack.a = max(stack.a, mask);
+        }
+        return vec4(stack.rgb, stack.a * 0.88);
+    }
+
+    // Fallstreak hole with a broken ice rim and wind-drawn virga in the opening.
+    vec2 uv = q / vec2(0.265,0.155);
+    float r = length(uv) + 0.15 * warp;
+    float rim = smoothstep(0.59,0.83,r) * (1.0 - smoothstep(0.86,1.23,r));
+    float tail = uv.x + 0.31 * uv.y + 0.18 * warp;
+    float wisps = smoothTexNoise2D(noisetex, vec2(tail * 26.0,uv.y * 2.2), float(noiseTextureResolution));
+    float virga = exp(-sq(tail * 3.6)) * (1.0 - smoothstep(0.29,0.84,r)) * wisps;
+    vec3 opal = 0.5 + 0.5 * cos(vec3(0.0,2.1,4.2) + 8.0*r + uv.x*2.0);
+    return vec4(lit * 0.74 + opal * glow * 1.35, rim * (0.53 + warp * 0.64) + virga * 0.64);
 }
 
 // Straight alpha here. Callers premultiply once when placing behind the volume.
@@ -215,23 +258,25 @@ vec4 evaluatePlanarClouds(vec3 dir, vec3 camPos, AtmosphereParams a, float time)
         float bend = texFbm2D(noisetex, p * 1.65, 2, res) - 0.5;
         vec2 q = vec2(p.x, p.y + 0.22 * p.x + 0.39 * bend);
         float strands = texFbm2D(noisetex, q * vec2(4.6, 32.0), 3, res);
-        float ci = smoothstep(0.43, 0.81, strands + bend * 0.32) * smoothstep(0.24, 0.63, front);
+        float ci = smoothstep(0.43, 0.81, strands + bend * 0.32) * smoothstep(0.48, 0.81, front);
         float breakup = smoothTexNoise2D(noisetex, q * 13.0, res);
         float cc = cloudCells(q * vec2(17.0, 23.0) + vec2(breakup, -breakup) * 0.36,
                               0.31 + 0.36 * breakup)
-                 * smoothstep(0.57, 0.80, front - 0.25 * bend);
-        float cs = smoothstep(0.24, 0.84, front + rain * 0.32);
+                 * smoothstep(0.72, 0.93, front - 0.25 * bend)
+                 * smoothstep(0.44, 0.76, breakup);
+        float cs = smoothstep(0.53, 0.92, front + rain * 0.32);
         float halo = exp(-sq((mu - 0.92718) * 115.0)) * cs;
-        float alpha = 0.40 * ci + 0.56 * cc + 0.19 * cs + 0.18 * halo;
+        float alpha = 0.25 * ci + 0.27 * cc + 0.10 * cs + 0.18 * halo;
         vec3 col = light + fill * 0.65 + rose + a.directColor * halo * 0.24;
 
         // Rare pearlescent folds near twilight, then cold luminous noctilucent threads.
-        float pearl = a.sunsetFactor * smoothstep(0.63, 0.88, front);
+        float pearl = (a.sunsetFactor + 0.28 * a.dayFactor) * smoothstep(0.54, 0.84, front)
+                    * smoothstep(0.24,0.68,strands + bend);
         vec3 iridescence = 0.5 + 0.5 * cos(vec3(0.0, 2.1, 4.2) + bend * 12.0 + strands * 3.0);
-        float night = a.nightFactor * smoothstep(0.57, 0.84, strands)
-                    * (1.0 - smoothstep(0.10, 0.39, front));
+        float night = a.nightFactor * smoothstep(0.23, 0.50, dir.y) * smoothstep(0.49, 0.78, strands)
+                    * (1.0 - smoothstep(0.20, 0.48, front));
         col += iridescence * pearl * 0.84 + vec3(0.12, 0.43, 0.82) * night;
-        alpha += 0.24 * pearl + 0.58 * night;
+        alpha += 0.54 * pearl + 0.74 * night;
         sky = vec4(col, saturate(alpha) * fade * exp(-highDist * 0.00008)
                       * (1.0 - 0.76 * rain) * smoothstep(0.0, 35.0, highDist));
     }
@@ -244,18 +289,18 @@ vec4 evaluatePlanarClouds(vec3 dir, vec3 camPos, AtmosphereParams a, float time)
     float warp = texFbm2D(noisetex, p * 3.6, 2, res) - 0.5;
     vec2 q = vec2(p.x + warp * 0.075, p.y - p.x * 0.28 + warp * 0.13);
     float ac = cloudCells(q * vec2(7.2, 12.0), 0.57 + 0.24 * warp)
-             * smoothstep(0.48, 0.79, front + warp * 0.38);
-    float sheet = smoothstep(0.70, 0.98, front + warp * 0.21);
+             * smoothstep(0.68, 0.91, front + warp * 0.38)
+             * smoothstep(-0.06, 0.19, warp);
+    float sheet = smoothstep(0.80, 1.03, front + warp * 0.21);
     float ns = rain * (0.83 + 0.16 * warp);
-    // Smooth, stacked lens rims in isolated stable patches.
-    float lensProfile = cloudCells(p * vec2(2.6, 8.0), 0.56);
-    float lens = smoothstep(0.06, 0.27, lensProfile) * (1.0 - smoothstep(0.02, 0.16, front));
-    float alpha = saturate(ac * 0.77 + sheet * 0.52 + ns + lens * 0.79)
-                * fade * exp(-midDist * 0.00011) * smoothstep(0.0, 35.0, midDist);
     vec3 col = fill * (0.73 - 0.21 * sheet) + light * (1.08 - 0.42 * ac) + rose;
-    float rims = 0.5 + 0.5 * cos(lensProfile * 15.0);
-    col += lens * (vec3(0.38, 0.15, 0.56) * a.sunsetFactor + light * 0.55) * rims;
     col = mix(col, fill * (0.45 + 0.23 * warp), rain);
+    vec4 rare = specialCloud(p * 0.87 + vec2(0.15,-0.46), a, fill * 0.61 + light + rose, warp);
+    rare.a *= (1.0 - rain) * smoothstep(0.12, 0.36, dir.y);
+    float ordinary = saturate(ac * 0.46 + sheet * 0.28 + ns) * (1.0 - rare.a);
+    float alpha = ordinary + rare.a;
+    col = (col * ordinary + rare.rgb * rare.a) / max(alpha,1e-5);
+    alpha *= fade * exp(-midDist * 0.00011) * smoothstep(0.0, 35.0, midDist);
     float behind = sky.a * (1.0 - alpha);
     return vec4((col * alpha + sky.rgb * behind) / max(alpha + behind, 1e-5), alpha + behind);
 #endif

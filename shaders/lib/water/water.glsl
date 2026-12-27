@@ -1,5 +1,5 @@
 // ==============================================================================
-// Aetheris Shaders — Gerstner Water Waves, Biome-Aware Beer-Lambert Optics & SSR
+// Aetheris Shaders — Filtered Water Waves, Biome-Aware Beer-Lambert Optics & SSR
 // ==============================================================================
 #ifndef AETHERIS_WATER_GLSL
 #define AETHERIS_WATER_GLSL
@@ -8,81 +8,44 @@
 #include "/lib/util/math.glsl"
 #include "/lib/util/space.glsl"
 
-// Multi-octave directional Gerstner-like wave height field + distance-damped capillary & rain ripples
-float evaluateWaterHeight(vec2 pos, float time, float rainStrength, float detailFade) {
-    float h = 0.0;
-    float t = time * 1.15;
+#include "/lib/water/waves.glsl"
 
-    // 5 directional harmonics with irrational direction ratios (zero tiling artifacts!)
-    float p1 = dot(pos, vec2( 0.72,  0.48)) * 0.65 + t * 1.35;
-    float p2 = dot(pos, vec2(-0.54,  0.81)) * 0.95 - t * 1.55;
-    float p3 = dot(pos, vec2( 0.88, -0.36)) * 1.45 + t * 1.90;
-
-    h += safePow(saturate(sin(p1) * 0.5 + 0.5), 1.45) * 0.34;
-    h += safePow(saturate(sin(p2) * 0.5 + 0.5), 1.40) * 0.24;
-    h += sin(p3 + sin(p1) * 0.4) * 0.12;
-
-    if (detailFade > 0.01) {
-        float p4 = dot(pos, vec2(-0.31, -0.92)) * 2.35 + t * 2.40;
-        float p5 = dot(pos, vec2( 0.42,  0.89)) * 3.80 - t * 3.10;
-        h += (sin(p4) * 0.065 + sin(p5) * 0.032) * detailFade;
-
-        float cap = valueNoise2D(pos * 2.8 + vec2(t * 0.65, -t * 0.48))
-                  + valueNoise2D(pos * 5.6 - vec2(t * 0.92,  t * 0.71)) * 0.5;
-        h += cap * 0.065 * detailFade;
-
-        if (rainStrength > 0.04) {
-            vec2 g = pos * 1.85;
-            vec2 cell = floor(g);
-            vec2 local = fract(g);
-            vec2 rnd = hash22(cell + 13.7);
-            float rt = fract(time * 0.95 + rnd.x * 4.1);
-            float d = length(local - (0.2 + 0.6 * rnd));
-            float ring = sin((d - rt * 0.65) * 36.0) * exp(-abs(d - rt * 0.65) * 14.0) * (1.0 - rt);
-            h += ring * 0.14 * rainStrength * detailFade;
-        }
-    }
-
-    return h;
-}
-
-float evaluateWaterHeight(vec2 pos, float time, float rainStrength) {
-    return evaluateWaterHeight(pos, time, rainStrength, 1.0);
-}
-
-// Compute crisp analytic finite-difference wave normal with strong high-altitude anti-aliasing
-vec3 computeWaterNormal(vec3 worldPos, vec3 geoNormal, float time, float rainStrength, float viewDist, float biomeWaveScale) {
+// Fade each band before its wavelength becomes smaller than the projected pixel.
+vec3 computeWaterNormal(vec3 pos, vec3 geoNormal, float time, float rainStrength,
+                        float viewDist, float biomeWaveScale, float footprint) {
 #ifndef WATER_WAVES
     return geoNormal;
-#endif
-    // Smoothly damp far ocean normals down to ~0.07 so flying high in the sky never shimmers!
-    float distFade   = mix(1.0, 0.07, smoothstep(18.0, 145.0, viewDist));
-    float detailFade = 1.0 - smoothstep(14.0, 56.0, viewDist);
-    float eps = mix(0.065, 0.34, smoothstep(8.0, 110.0, viewDist));
-
-    vec2 samplePos = abs(geoNormal.y) > 0.5
-        ? worldPos.xz
-        : vec2(worldPos.x + worldPos.z, worldPos.y * 1.6 + time * 1.8);
-
-    float h0 = evaluateWaterHeight(samplePos, time, rainStrength, detailFade);
-    float hx = evaluateWaterHeight(samplePos + vec2(eps, 0.0), time, rainStrength, detailFade);
-    float hz = evaluateWaterHeight(samplePos + vec2(0.0, eps), time, rainStrength, detailFade);
-
-    float strength = 0.23 * WATER_WAVE_HEIGHT * biomeWaveScale * distFade * (1.0 + rainStrength * 0.35);
-    vec2 grad = vec2(hx - h0, hz - h0) / eps * strength;
-
-    if (abs(geoNormal.y) > 0.5) {
-        float ySign = geoNormal.y >= 0.0 ? 1.0 : -1.0;
-        return safeNormalize(vec3(-grad.x, ySign, -grad.y));
-    } else {
-        vec3 tangent = safeNormalize(cross(vec3(0.0, 1.0, 0.0), geoNormal));
-        vec3 bitangent = vec3(0.0, 1.0, 0.0);
-        return safeNormalize(geoNormal - tangent * grad.x * 0.65 - bitangent * grad.y * 0.65);
+#else
+    bool horizontal = abs(geoNormal.y) > 0.5;
+    vec2 p = horizontal ? pos.xz : vec2(pos.x + pos.z, pos.y * 1.6 + time * 1.8);
+    vec2 grad = waterSwell(p, time).yz;
+    if (footprint < 0.85) {
+        grad += 0.019 * (1.0 - smoothstep(0.18, 0.85, footprint))
+              * waveBand(p, mat2(4,7,-7,4), time * vec2(0.44,0.32) + 17.5).yz;
     }
-}
-
-vec3 computeWaterNormal(vec3 worldPos, vec3 geoNormal, float time, float rainStrength, float viewDist) {
-    return computeWaterNormal(worldPos, geoNormal, time, rainStrength, viewDist, 1.0);
+    if (footprint < 0.32) {
+        grad += 0.008 * (1.0 - smoothstep(0.06, 0.32, footprint))
+              * waveBand(p, mat2(17,-9,9,17), time * vec2(-0.61,0.57) + 83.1).yz;
+    }
+    if (rainStrength > 0.0 && footprint < 0.12) {
+        vec2 g = p * 1.85;
+        vec2 rnd = hash22(floor(g) + 13.7);
+        vec2 delta = fract(g) - (0.32 + 0.36 * rnd);
+        float r = length(delta);
+        float age = fract(time * 1.35 + rnd.x * 4.1);
+        float crest = r - age * 0.30;
+        float envelope = smoothstep(0.0, 0.12, age) * (1.0 - age)
+                       * (1.0 - smoothstep(0.23, 0.32, r));
+        grad += delta * inversesqrt(dot(delta,delta) + 0.0001)
+              * (0.12 * rainStrength * envelope * sin(crest * 55.0) * exp(-sq(crest * 18.0)))
+              * (1.0 - smoothstep(0.025, 0.12, footprint));
+    }
+    float fade = (1.0 - smoothstep(0.45, 2.0, footprint)) * (1.0 - smoothstep(30.0, 150.0, viewDist));
+    grad *= WATER_WAVE_HEIGHT * biomeWaveScale * fade * (1.0 + rainStrength * 0.35);
+    if (horizontal) return safeNormalize(vec3(-grad.x, sign(geoNormal.y), -grad.y));
+    vec3 tangent = safeNormalize(cross(vec3(0,1,0), geoNormal));
+    return safeNormalize(geoNormal - 0.65 * (tangent * grad.x + vec3(0,grad.y,0)));
+#endif
 }
 
 // Base Curated Beer-Lambert Water Absorption & In-Scatter Palette
