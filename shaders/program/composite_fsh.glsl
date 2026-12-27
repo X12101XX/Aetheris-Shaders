@@ -10,6 +10,7 @@
 #include "/lib/atmosphere/sky.glsl"
 #include "/lib/atmosphere/clouds.glsl"
 #include "/lib/lighting/pbr.glsl"
+#include "/lib/lighting/shadows.glsl"
 #include "/lib/water/water.glsl"
 #include "/lib/lighting/raytrace.glsl"
 
@@ -48,34 +49,6 @@ uniform int isEyeInWater;
 in vec2 texcoord;
 
 layout(location = 0) out vec4 outColor;
-
-// Continuous 2x2 PCF. Compare before interpolation to avoid shadow-edge flicker.
-float sampleWaterShadow(vec3 feetPos, vec3 geoN) {
-#ifdef DIMENSION_NETHER
-    return 0.0;
-#endif
-    float distSq = dot(feetPos.xz, feetPos.xz);
-    float fadeStart = shadowDistance * 0.82;
-    float distFade = 1.0 - smoothstep(fadeStart * fadeStart, shadowDistance * shadowDistance, distSq);
-    if (distFade <= 0.001) return 1.0;
-
-    float distortFactor = 1.0;
-    vec3 sc = feetToShadowScreen(feetPos + geoN * 0.14, shadowModelView, shadowProjection, distortFactor);
-    if (sc.x <= 0.002 || sc.x >= 0.998 || sc.y <= 0.002 || sc.y >= 0.998 || sc.z <= 0.0001 || sc.z >= 0.9999) {
-        return 1.0;
-    }
-    vec2 p = sc.xy * vec2(textureSize(shadowtex1, 0)) - 0.5;
-    ivec2 base = ivec2(floor(p));
-    float z = sc.z - 0.00045 * max(distortFactor, 0.15);
-    vec4 depths = vec4(texelFetch(shadowtex1, base, 0).r,
-                       texelFetch(shadowtex1, base + ivec2(1,0), 0).r,
-                       texelFetch(shadowtex1, base + ivec2(0,1), 0).r,
-                       texelFetch(shadowtex1, base + ivec2(1,1), 0).r);
-    vec4 vis = step(vec4(z), depths);
-    vec2 rows = mix(vis.xz, vis.yw, fract(p.x));
-    float lit = mix(rows.x, rows.y, fract(p.y));
-    return mix(1.0, lit, distFade);
-}
 
 void main() {
     vec3 bgColor   = texture(colortex0, texcoord).rgb;
@@ -129,8 +102,6 @@ void main() {
     AtmosphereParams atm = computeAtmosphereParams(sunDir, moonDir, rainStrength, thunderStrength);
     atm = applyNetherBiomeMood(atm, fogColor);
 
-    float shadowVis = sampleWaterShadow(frontFeet, worldGeoN);
-
 #ifdef DIMENSION_NETHER
     float skyVis    = 1.0;
     float directVis = 0.0;
@@ -144,6 +115,12 @@ void main() {
     float directVis = skyVis;
     float ambScale  = 1.0;
 #endif
+
+    float shadowVis = 1.0;
+    if (directVis > 0.0) {
+        shadowVis = sampleTranslucentShadow(shadowtex1, frontFeet, worldGeoN,
+                                            shadowModelView, shadowProjection);
+    }
 
     // --------------------------------------------------------------------------
     // 1. Physical Biome-Aware Water Shading (Beer-Lambert + Refraction + Hybrid RT/SSR)

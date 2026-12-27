@@ -29,6 +29,7 @@ def main():
     ))
     program = ctx.program(vertex_shader=VERTEX, fragment_shader=source + """
 uniform sampler2D shadowDepth, sceneDepth, material, surface;
+uniform bool testTranslucency;
 out vec4 result;
 void main() {
     float u = gl_FragCoord.x / 160.0;
@@ -36,6 +37,16 @@ void main() {
     vec3 up = vec3(0,1,0);
     mat4 mv = mat4(1,0,0,0, 0,0,1,0, 0,-1,0,0, 0,0,0,1);
     mat4 sp = mat4(1./160.,0,0,0, 0,1./160.,0,0, 0,0,-1./256.,0, 0,0,0,1);
+    if (testTranslucency) {
+        // Match the default 2048 / 160 texel scale with our smaller test map.
+        sp[0][0] = sp[1][1] = 1./40.;
+        vec3 p = vec3((u-0.5)*0.24, -1., 0.);
+        float penumbra = sampleTranslucentShadow(shadowDepth, p, up, mv, sp);
+        p.y = -0.06;
+        float contact = sampleTranslucentShadow(shadowDepth, p, up, mv, sp);
+        result = vec4(penumbra, contact, 0., 1.);
+        return;
+    }
     float water;
     vec3 snow = sampleShadowMap(shadowDepth,shadowDepth,surface,
         vec3(u-0.5,-2,28),up,up,mv,sp,ignTemporal(vec2(u,1),frame),true,0.,vec3(0),water);
@@ -69,6 +80,21 @@ void main() {
         tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
         tex.use(unit)
         program[name].value = unit
+
+    program["testTranslucency"].value = True
+    vao.render(vertices=3)
+    edges = array("f", target.read(components=4, dtype="f4"))
+    widths = []
+    for channel in (0, 1):
+        edge = edges[channel:WIDTH * 4:4]
+        assert edges[channel::4] == edge * FRAMES, "translucent shadow flicker"
+        assert edge[0] < 0.01 and edge[-1] > 0.99
+        assert all(a <= b + 1e-5 for a, b in zip(edge, edge[1:]))
+        widths.append(sum(0.1 < value < 0.9 for value in edge))
+    # Old 2x2 interpolation covered less than one texel (16 pixels here).
+    assert widths[0] > widths[1] > 16, f"unexpected shadow transition widths: {widths}"
+    print(f"translucent shadow: PASS ({FRAMES} frames, widths {widths})")
+    program["testTranslucency"].value = False
 
     for label, mat_id, reflectable in (("entity", 15, True), ("player", 21, False)):
         material.write(bytes([0, 0, mat_id, 255]) * size**2)

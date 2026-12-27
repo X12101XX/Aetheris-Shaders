@@ -58,6 +58,90 @@ vec3 computeWaterCausticsRGB(vec3 worldPos, vec3 lightDir, float time) {
 #endif
 }
 
+// Depth change per shadow UV on the geometric receiver plane. The inverse
+// radial distortion has different scales along and across the radius.
+vec2 shadowReceiverGradient(vec3 worldGeoNormal, vec2 uv, float distortFactor,
+                            mat4 shadowMV, mat4 shadowProj) {
+    vec3 n = mat3(shadowMV) * worldGeoNormal;
+    vec2 slope = -0.5 * shadowProj[2][2] * n.xy
+               / (vec2(shadowProj[0][0], shadowProj[1][1]) * max(abs(n.z), 0.12)) * sign(n.z);
+    vec2 radial = uv - 0.5;
+    radial *= inversesqrt(max(dot(radial, radial), 1e-10));
+    return slope * distortFactor + radial * dot(slope, radial)
+                  * (getShadowDistortionJacobian(distortFactor) - distortFactor);
+}
+
+// Water, ice and glass receive the opaque shadow map only. Sampling the
+// translucent depth here would let the receiver shadow itself.
+float sampleTranslucentShadow(sampler2D opaqueDepth, vec3 feetPos, vec3 geoN,
+                              mat4 shadowMV, mat4 shadowProj) {
+#ifdef DIMENSION_NETHER
+    return 0.0;
+#else
+    float distSq = dot(feetPos.xz, feetPos.xz);
+    float fade = 1.0 - smoothstep(sq(shadowDistance * 0.82), sq(shadowDistance), distSq);
+    if (fade <= 0.001) return 1.0;
+
+    float distortion;
+    vec3 sc = feetToShadowScreen(feetPos, shadowMV, shadowProj, distortion);
+    if (sc.z <= 0.0 || sc.z >= 1.0) return 1.0;
+    ivec2 size = textureSize(opaqueDepth, 0);
+    vec2 p = sc.xy * vec2(size);
+    ivec2 center = ivec2(floor(p));
+    if (any(lessThan(center, ivec2(0))) || any(greaterThanEqual(center, size))) return 1.0;
+
+    // The shadow pass halves clip-space Z before mapping it into [0,1].
+    float depthPerBlock = 0.25 * abs(shadowProj[2][2]);
+    float texelWidth = 2.0 * getShadowDistortionJacobian(distortion)
+                     / (float(size.x) * abs(shadowProj[0][0]));
+    float z = sc.z - depthPerBlock * clamp(texelWidth * 0.55, 0.012, 0.12);
+#if SHADOW_QUALITY == 0
+    float visibility = step(z, texelFetch(opaqueDepth, center, 0).r);
+#else
+    // Texel-aligned footprint with zero weight at the boundary. No random
+    // rotation or frame-dependent offsets, even with animated water normals.
+#if SHADOW_QUALITY == 1
+    const int RADIUS = 2;
+#elif SHADOW_QUALITY == 2
+    const int RADIUS = 3;
+#else
+    const int RADIUS = 4;
+#endif
+    float radius = min(float(RADIUS) + 0.5, max(1.5, 0.095 / texelWidth));
+    vec2 phase = p - (vec2(center) + 0.5);
+    vec2 slope = shadowReceiverGradient(geoN, sc.xy, distortion, shadowMV, shadowProj) / vec2(size);
+    float invRadius2 = 1.0 / sq(radius);
+    int extent = min(RADIUS, int(ceil(radius - 0.5)));
+    vec2 weight = vec2(0.0);
+    vec2 blocked = vec2(0.0);
+    float depthSum = 0.0;
+    for (int y = -extent; y <= extent; ++y) {
+        for (int x = -extent; x <= extent; ++x) {
+            ivec2 offset = ivec2(x, y);
+            vec2 delta = vec2(offset) - phase;
+            float r2 = dot(delta, delta) * invRadius2;
+            if (r2 >= 1.0) continue;
+            ivec2 pixel = clamp(center + offset, ivec2(0), size - 1);
+            float gap = z + dot(slope, delta) - texelFetch(opaqueDepth, pixel, 0).r;
+            // Accumulate contact and penumbra filters in the same depth fetch.
+            vec2 w = 1.0 - smoothstep(vec2(0.0), vec2(0.48, 1.0), vec2(r2));
+            weight += w;
+            blocked += w * step(0.0, gap);
+            depthSum += w.y * max(gap, 0.0);
+        }
+    }
+    vec2 coverage = blocked / weight;
+#if SHADOW_QUALITY == 1
+    float visibility = 1.0 - coverage.y;
+#else
+    float separation = depthSum / (max(blocked.y, 1e-5) * depthPerBlock);
+    float visibility = 1.0 - mix(coverage.x, coverage.y, smoothstep(0.02, 0.85, separation));
+#endif
+#endif
+    return mix(1.0, visibility, fade);
+#endif
+}
+
 // Evaluate single shadow tap (opaque depth + independent stained-glass / water-caustics translucency)
 vec3 evaluateShadowTap(
     sampler2D shadowTex0,
@@ -171,15 +255,8 @@ vec3 sampleShadowMap(
         vec3 wx = vec3(left.x, middle.x, right.x);
         vec3 wy = vec3(left.y, middle.y, right.y);
 
-        // Project the receiver plane to each tap. Account for radial shadow
-        // distortion so a flat snowfield cannot shadow itself at grazing light.
-        vec3 n = mat3(shadowMV) * worldGeoNormal;
-        vec2 slope = -0.5 * shadowProj[2][2] * n.xy
-                   / (vec2(shadowProj[0][0], shadowProj[1][1]) * max(abs(n.z), 0.12)) * sign(n.z);
-        vec2 radial = shadowCoord.xy - 0.5;
-        radial *= inversesqrt(max(dot(radial, radial), 1e-10));
-        vec2 gradient = slope * distortFactor + radial * dot(slope, radial)
-                      * (getShadowDistortionJacobian(distortFactor) - distortFactor);
+        vec2 gradient = shadowReceiverGradient(worldGeoNormal, shadowCoord.xy, distortFactor,
+                                               shadowMV, shadowProj);
         vec3 filtered = vec3(0.0);
         for (int y = 0; y < 3; ++y) {
             for (int x = 0; x < 3; ++x) {
