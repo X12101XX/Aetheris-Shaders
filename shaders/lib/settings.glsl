@@ -37,8 +37,16 @@ const float centerDepthHalflife     = 1.0;
 #define BLOCKLIGHT_WARMTH 1.0    // [0.6 0.8 1.0 1.2]
 #define FIRE_EFFECTS
 #define LIGHTNING_EFFECTS
-#define NETHER_BRIGHTNESS 1.0    // [0.6 0.8 1.0 1.25 1.5 1.8]
 #define END_BRIGHTNESS 1.0       // [0.6 0.8 1.0 1.25 1.5 1.8]
+
+// ------------------------------------------------------------------------------
+// Nether Fantasy Dimension
+// ------------------------------------------------------------------------------
+#define NETHER_BRIGHTNESS 1.0    // [0.6 0.8 1.0 1.25 1.5 1.8]
+#define NETHER_FOG_DENSITY 1.0   // [0.0 0.25 0.5 0.75 1.0 1.35 1.75]
+#define NETHER_VOLUMETRIC_MIST
+#define NETHER_BIOME_ATMOSPHERE
+#define NETHER_BIOLUMINESCENCE
 
 // ------------------------------------------------------------------------------
 // Sky, Clouds & Volumetric Atmosphere
@@ -96,7 +104,7 @@ const float centerDepthHalflife     = 1.0;
 #define CINEMATIC_HALATION
 #define HEAT_DISTORTION
 #define TONEMAP_OPERATOR 0       // [0 1 2 3]
-#define EXPOSURE 1.05            // [0.7 0.85 1.0 1.05 1.15 1.3 1.5]
+#define EXPOSURE 0.95            // [0.7 0.85 0.95 1.0 1.05 1.15 1.3 1.5]
 #define VIBRANCE 1.12            // [0.85 1.0 1.12 1.25 1.4]
 #define VIGNETTE_STRENGTH 0.28   // [0.0 0.15 0.28 0.45 0.65]
 #define LENS_FLARE
@@ -125,5 +133,7 @@ const int MAT_PARTICLE       = 17;
 const int MAT_FIRE           = 18;
 const int MAT_SOUL_FIRE      = 19;
 const int MAT_LIGHTNING      = 20;
+const int MAT_LAVA           = 21;
+const int MAT_NETHER_VEINS   = 22;
 
 #endif

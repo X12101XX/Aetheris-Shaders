@@ -94,15 +94,15 @@ vec3 evaluateRSMDiffuseGI(
         vec3 vplSrgb = texture(shadowCol0, tapUV).rgb;
         vec3 vplAlb  = srgbToLinear(vplSrgb);
         float vLum = luminance(vplAlb);
-        vplAlb = max(mix(vec3(vLum), vplAlb, 1.28), vec3(0.0));
+        vplAlb = max(mix(vec3(vLum), vplAlb, 1.44), vec3(0.0));
 
-        float geom = (cosRecv * cosEmit * cosSun) / (d2 + 1.15);
+        float geom = (cosRecv * cosEmit * cosSun) / (d2 + 0.95);
         bounceAccum += vplAlb * (geom * areaWeight);
     }
 
     if (totalDiskWeight <= 1e-4) return vec3(0.0);
-    vec3 indirectIrrad = (bounceAccum / totalDiskWeight) * directColor * (6.2 * float(RT_GI_STRENGTH) * distFade);
-    return min(indirectIrrad, directColor * 0.85);
+    vec3 indirectIrrad = (bounceAccum / totalDiskWeight) * directColor * (8.2 * float(RT_GI_STRENGTH) * distFade);
+    return min(indirectIrrad, directColor * 0.96);
 #endif
 #endif
 }

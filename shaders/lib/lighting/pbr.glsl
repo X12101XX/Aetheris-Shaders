@@ -161,6 +161,21 @@ vec4 generateAutoPBR(vec3 albedoSrgb, int matId) {
         emission = saturate(max(arcaneGlow * 0.92, brightCore * 0.96));
         smoothness = mix(0.62, 0.82, emission);
         f0 = 0.07;
+    } else if (matId == MAT_NETHER_VEINS) {
+        // Bioluminescent animated veins on Crimson & Warped stems/hyphae; dark bark stays matte & textured
+        smoothness = 0.16 + lum * 0.18;
+        f0 = 0.04;
+        poroSSS = 0.22;
+#ifdef NETHER_BIOLUMINESCENCE
+        float veinChroma = smoothstep(0.18, 0.42, chroma) * smoothstep(0.36, 0.62, maxC);
+        float veinBright = smoothstep(0.32, 0.58, lum);
+        float isCyanVein = smoothstep(0.05, 0.25, min(albedoSrgb.g, albedoSrgb.b) - albedoSrgb.r * 0.75);
+        float isRoseVein = smoothstep(0.12, 0.35, albedoSrgb.r - albedoSrgb.g * 0.85)
+                         * smoothstep(0.18, 0.42, albedoSrgb.b + albedoSrgb.r * 0.35);
+        float veinMask = saturate(veinChroma * max(veinBright, max(isCyanVein, isRoseVein)));
+        emission = veinMask * 0.64;
+        smoothness = mix(smoothness, 0.52, veinMask);
+#endif
     }
 
     return vec4(saturate(smoothness), saturate(f0), saturate(poroSSS), saturate(emission));
@@ -191,7 +206,7 @@ void applyRainPuddles(
 #endif
     if (effWet <= 0.005 || matId == MAT_WATER || matId == MAT_LEAVES || matId == MAT_FOLIAGE
         || matId == MAT_SNOW || matId == MAT_FIRE || matId == MAT_SOUL_FIRE || matId == MAT_LIGHTNING
-        || matId == MAT_ENTITY || (matId == MAT_EMISSIVE_WARM && mat.emission > 0.45)) {
+        || matId == MAT_LAVA || matId == MAT_ENTITY || (matId == MAT_EMISSIVE_WARM && mat.emission > 0.45)) {
         return;
     }
 

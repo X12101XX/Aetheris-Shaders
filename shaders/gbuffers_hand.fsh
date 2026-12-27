@@ -33,10 +33,14 @@ void main() {
     vec3 albedoLinear = srgbToLinear(rgb);
     vec3 geoN = safeNormalize(viewNormal);
 
-    // Subtle self-glow when holding a light source (torch, redstone torch, lantern, glowstone, shroomlight)
+    // Subtle self-glow only on genuinely luminous/colorful held light sources (torches, lanterns, glowstone),
+    // never on neutral grey iron tools (like Flint & Steel) when holding a light in the other hand
+    float maxC = maxOf(rgb);
+    float sat  = (maxC - minOf(rgb)) / max(maxC, 1e-4);
     float heldLight = float(max(heldBlockLightValue, heldBlockLightValue2)) / 15.0;
-    float brightEnergy = max(luminance(rgb), maxOf(rgb) * 0.78);
-    float emission = heldLight > 0.05 ? smoothstep(0.42, 0.82, brightEnergy) * heldLight * 0.76 : 0.0;
+    float brightEnergy = max(luminance(rgb), maxC * 0.78);
+    float colorOrCore = max(smoothstep(0.18, 0.45, sat), smoothstep(0.86, 0.98, luminance(rgb)));
+    float emission = heldLight > 0.05 ? smoothstep(0.52, 0.88, brightEnergy) * colorOrCore * heldLight * 0.42 : 0.0;
 
     outAlbedo   = vec4(albedoLinear, 1.0);
     outNormals  = vec4(encodeNormal(geoN), encodeNormal(geoN));
