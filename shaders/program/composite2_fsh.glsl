@@ -64,7 +64,7 @@ vec3 expandHDR(vec3 c) {
     return c / max(1.0 - maxOf(clamp(c, vec3(0.0), vec3(0.998))), 1e-3);
 }
 
-vec3 sampleHistoryCatmullRomCompressed(sampler2D tex, vec2 uv, vec2 res) {
+vec3 sampleHistoryCatmullRomCompressed(sampler2D tex, vec2 uv, vec2 res, out float oldVis) {
     vec2 pos = uv * res;
     vec2 center = floor(pos - 0.5) + 0.5;
     vec2 f = pos - center;
@@ -85,7 +85,9 @@ vec3 sampleHistoryCatmullRomCompressed(sampler2D tex, vec2 uv, vec2 res) {
 
     vec3 s0 = compressHDR(texture(tex, vec2(tc12.x, tc0.y)).rgb);
     vec3 s1 = compressHDR(texture(tex, vec2(tc0.x,  tc12.y)).rgb);
-    vec3 s2 = compressHDR(texture(tex, vec2(tc12.x, tc12.y)).rgb);
+    vec4 centralTap = texture(tex, tc12);
+    oldVis = centralTap.a;
+    vec3 s2 = compressHDR(centralTap.rgb);
     vec3 s3 = compressHDR(texture(tex, vec2(tc3.x,  tc12.y)).rgb);
     vec3 s4 = compressHDR(texture(tex, vec2(tc12.x, tc3.y)).rgb);
 
@@ -108,9 +110,10 @@ void main() {
     vec2 texel = 1.0 / res;
 
 #ifndef TAA_ENABLED
-    vec3 rawCol = max(texture(colortex0, texcoord).rgb, vec3(0.0));
+    vec4 raw = texture(colortex0, texcoord);
+    vec3 rawCol = max(raw.rgb, vec3(0.0));
     outColor   = vec4(rawCol, 1.0);
-    outHistory = vec4(rawCol, 1.0);
+    outHistory = vec4(rawCol, raw.a);
     return;
 #else
     float rawDepth = texture(depthtex0, texcoord).r;
@@ -131,7 +134,11 @@ void main() {
         return;
     }
 
-    vec3 current = max(texture(colortex0, sampleUV).rgb, vec3(0.0));
+    // Player visibility is a rejection mask for moving shadows on any
+    // receiver. Never accumulate it with ground-reprojected history.
+    vec4 scene = texture(colortex0, sampleUV);
+    float playerVis = scene.a;
+    vec3 current = max(scene.rgb, vec3(0.0));
     if (any(isnan(current)) || any(isinf(current))) {
         current = vec3(0.0);
     }
@@ -148,7 +155,7 @@ void main() {
 
     if (isHandDepth(closestDepth) || isHandPixel(uvL, dL) || isHandPixel(uvR, dR) || isHandPixel(uvD, dD) || isHandPixel(uvU, dU)) {
         outColor   = vec4(current, 1.0);
-        outHistory = vec4(current, 1.0);
+        outHistory = vec4(current, playerVis);
         return;
     }
 
@@ -163,7 +170,7 @@ void main() {
 
     if (prevUV.x <= 0.001 || prevUV.x >= 0.999 || prevUV.y <= 0.001 || prevUV.y >= 0.999 || prevClip.w <= 0.0) {
         outColor   = vec4(current, 1.0);
-        outHistory = vec4(current, 1.0);
+        outHistory = vec4(current, playerVis);
         return;
     }
 
@@ -195,7 +202,8 @@ void main() {
     vec3 boxMin = mean - stddev * gamma;
     vec3 boxMax = mean + stddev * gamma;
 
-    vec3 historyComp = sampleHistoryCatmullRomCompressed(colortex4, prevUV, res);
+    float oldVis;
+    vec3 historyComp = sampleHistoryCatmullRomCompressed(colortex4, prevUV, res, oldVis);
     if (any(isnan(historyComp)) || any(isinf(historyComp))) {
         historyComp = compressHDR(current);
     }
@@ -211,6 +219,11 @@ void main() {
     float baseAlpha = mix(0.09, 0.06, farBoost);
     float blendAlpha = max(mix(baseAlpha, 0.30, saturate(velocity * 0.04)), flashBoost * 0.88);
 
+    // Suppress stale ground history at both leading and trailing edges.
+    float shadowChange = (oldVis >= 0.0 && oldVis <= 1.0)
+                       ? smoothstep(0.015, 0.18, abs(playerVis - oldVis)) : 1.0;
+    blendAlpha = mix(blendAlpha, 1.0, shadowChange);
+
     vec3 resolvedComp = mix(clippedHist, currComp, blendAlpha);
     vec3 resolvedHDR  = expandHDR(resolvedComp);
 
@@ -219,6 +232,6 @@ void main() {
     }
 
     outColor   = vec4(resolvedHDR, 1.0);
-    outHistory = vec4(resolvedHDR, 1.0);
+    outHistory = vec4(resolvedHDR, playerVis);
 #endif
 }

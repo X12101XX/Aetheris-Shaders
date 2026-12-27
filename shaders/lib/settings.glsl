@@ -147,5 +147,7 @@ const int MAT_SOUL_FIRE      = 19;
 const int MAT_LIGHTNING      = 20;
 const int MAT_LAVA           = 21;
 const int MAT_NETHER_VEINS   = 22;
+const int MAT_PLAYER         = 23;
+const int ENTITY_PLAYER      = 104; // entity.properties
 
 #endif

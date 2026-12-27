@@ -67,8 +67,13 @@ layout(location = 1) out vec4 outClearTrans;
 
 void main() {
     outClearTrans = vec4(0.0);
-
-    vec3 color = texture(colortex0, texcoord).rgb;
+#ifndef DIMENSION_NETHER
+    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                       float(shadowMapResolution));
+    mat4 shadowInv = stableShadowInverse(shadowModelView, shadowView, shadowModelViewInverse);
+#endif
+    vec4 scene = texture(colortex0, texcoord);
+    vec3 color = scene.rgb;
     float depth = texture(depthtex0, texcoord).r;
     vec4 normEnc = texture(colortex1, texcoord);
 
@@ -81,14 +86,14 @@ void main() {
     float normalVar = dot(dNdx, dNdx) + dot(dNdy, dNdy);
 
     if (depth >= 0.9999 || isHandDepth(depth)) {
-        outColor = vec4(color, 1.0);
+        outColor = scene;
         return;
     }
 
     vec4 matLight = texture(colortex2, texcoord);
     int  matId    = int(floor(matLight.b * 255.0 + 0.5));
     if (matId == MAT_HAND || matId == MAT_FIRE || matId == MAT_SOUL_FIRE || matId == MAT_LAVA || matId == MAT_LIGHTNING) {
-        outColor = vec4(color, 1.0);
+        outColor = scene;
         return;
     }
 
@@ -98,7 +103,8 @@ void main() {
     float smoothness = pbrRaw.r;
     float skyLight   = matLight.g;
 
-    vec3 viewPos = screenToView(vec3(texcoord, depth), gbufferProjectionInverse);
+    vec2 jitterUV = rasterJitterUV(frameCounter, textureSize(depthtex0, 0));
+    vec3 viewPos = screenToView(vec3(texcoord - jitterUV, depth), gbufferProjectionInverse);
     vec3 feetPos = viewToFeet(viewPos, gbufferModelViewInverse);
     float viewDist = length(feetPos);
     vec3 viewDir = safeNormalize(viewPos);
@@ -107,14 +113,13 @@ void main() {
     float roughness = applySpecularAAFromVariance(baseRoughness, normalVar, viewDist);
     float effSmooth = saturate(1.0 - sqrt(roughness));
 
-    if (effSmooth < 0.36) {
-        outColor = vec4(max(color, vec3(0.0)), 1.0);
+    if (effSmooth < 0.36 || (matId == MAT_SNOW && effSmooth <= 0.41)) {
+        outColor = vec4(max(color, vec3(0.0)), scene.a);
         return;
     }
 
     MaterialPBR mat = unpackMaterial(trueAlbedo, pbrRaw, matId);
     vec3 F0 = computeF0(mat);
-    float dither = ignTemporal(gl_FragCoord.xy, frameCounter);
 
     vec3 viewRefl  = reflect(viewDir, viewN);
     vec3 worldRefl = viewDirToWorld(viewRefl, gbufferModelViewInverse);
@@ -127,11 +132,15 @@ void main() {
     float NdotV = max(dot(viewN, -viewDir), 0.001);
     vec3 fresnel = fresnelSchlickRoughness(NdotV, F0, roughness);
     float reflWeight = smoothstep(0.36, 0.82, effSmooth);
+    float ssrWeight = screenReflectionWeight(viewDist);
 
     // 1. SSR Fast-Path
     vec4 ssr = vec4(0.0);
 #ifdef SSR_REFLECTIONS
-    ssr = traceSSR(colortex0, depthtex0, viewPos, viewGeoN, viewRefl, gbufferProjection, gbufferProjectionInverse, dither);
+    if (ssrWeight > 0.0) {
+        ssr = traceSSR(colortex0, depthtex0, colortex2, viewPos, viewGeoN, viewRefl, gbufferProjection, gbufferProjectionInverse, jitterUV);
+        ssr.a *= ssrWeight;
+    }
 #endif
 
     vec3 envFallback = vec3(0.0);
@@ -168,7 +177,7 @@ void main() {
             worldRT = traceWorldShadowReflection(
                 shadowtex1, shadowcolor0, shadowcolor1,
                 feetPos, worldGeoN, worldRefl, atm,
-                shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, dither
+                shadowView, shadowProjection, shadowProjectionInverse, shadowInv, viewDist
             );
 #endif
 #endif
@@ -194,9 +203,9 @@ void main() {
                 float upMask = smoothstep(-0.18, 0.22, worldRefl.y);
                 bool showCelestials = effSmooth > 0.88;
                 vec3 skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, showCelestials);
-                if (worldRefl.y > 0.015 && skyVis > 0.08 && effSmooth > 0.65) {
+                if (ssrWeight > 0.0 && worldRefl.y > 0.015 && skyVis > 0.08 && effSmooth > 0.65) {
                     vec3 worldPos = feetPos + cameraPosition;
-                    vec4 reflClouds = renderFastCloudReflection(worldRefl, worldPos, atm, frameTimeCounter);
+                    vec4 reflClouds = renderFastCloudReflection(worldRefl, worldPos, atm, frameTimeCounter) * ssrWeight;
                     skyRefl = skyRefl * (1.0 - reflClouds.a) + reflClouds.rgb;
                 }
                 vec3 softSky = mix(atm.ambientSky * INV_PI * 1.10, skyRefl, smoothstep(0.45, 0.90, effSmooth));
@@ -218,5 +227,5 @@ void main() {
     float emitProtect = 1.0 - saturate(mat.emission) * 0.88;
     float mirrorBoost = mix(0.88, 0.99, smoothstep(0.82, 0.96, effSmooth));
     vec3 finalCol = mix(color, reflRadiance, saturate(fresnel * reflWeight * mirrorBoost * emitProtect));
-    outColor = vec4(max(finalCol, vec3(0.0)), 1.0);
+    outColor = vec4(max(finalCol, vec3(0.0)), scene.a);
 }

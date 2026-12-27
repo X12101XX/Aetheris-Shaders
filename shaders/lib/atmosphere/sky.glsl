@@ -278,8 +278,8 @@ AtmosphereParams computeAtmosphereParams(vec3 sunWorldDir, vec3 moonWorldDir, fl
     a.lightDir = useSun ? a.sunDir : a.moonDir;
 
     // Rich, vibrant atmospheric sky palette (linear HDR)
-    vec3 noonZenith    = vec3(0.060, 0.255, 0.850);
-    vec3 noonHorizon   = vec3(0.440, 0.700, 0.980);
+    vec3 noonZenith    = vec3(0.080, 0.295, 0.920);
+    vec3 noonHorizon   = vec3(0.490, 0.750, 1.000);
     vec3 sunsetZenith  = vec3(0.13, 0.17, 0.44);
     vec3 sunsetHorizon = vec3(1.18, 0.46, 0.18);
     vec3 nightZenith   = vec3(0.010, 0.020, 0.058);
@@ -300,9 +300,9 @@ AtmosphereParams computeAtmosphereParams(vec3 sunWorldDir, vec3 moonWorldDir, fl
     a.skyHorizon = mix(horizon, rainHorizon, a.rainFactor * 0.84);
     a.skySunsetTint = mix(vec3(1.48, 0.58, 0.19), vec3(1.28, 0.38, 0.25), smoothstep(0.06, -0.06, sunY)) * a.sunsetFactor;
 
-    // Direct Sun / Moon Radiance (strong ~14:1 cinematic sunlit-vs-shadow separation!)
-    vec3 noonSunColor   = vec3(1.00, 0.94, 0.84) * 5.65;
-    vec3 sunsetSunColor = vec3(1.00, 0.46, 0.17) * 4.45;
+    // Direct Sun / Moon Radiance (strong cinematic sunlit-vs-shadow separation!)
+    vec3 noonSunColor   = vec3(1.00, 0.94, 0.85) * 7.60;
+    vec3 sunsetSunColor = vec3(1.00, 0.48, 0.18) * 5.85;
     vec3 sunRadiance    = mix(sunsetSunColor, noonSunColor, smoothstep(0.02, 0.32, sunY));
     sunRadiance        *= smoothstep(0.0, 0.08, sunY);
     sunRadiance        *= mix(1.0, 0.24, a.rainFactor) * mix(1.0, 0.58, thunderStrength);
@@ -313,7 +313,7 @@ AtmosphereParams computeAtmosphereParams(vec3 sunWorldDir, vec3 moonWorldDir, fl
     a.directColor = useSun ? sunRadiance : moonRadiance;
 
     // Grounded cool Rayleigh sky fill vs rich low ground bounce (strong dramatic shadows!)
-    a.ambientSky = mix(a.skyZenith, a.skyHorizon, 0.42) * mix(0.22, 0.38, a.dayFactor);
+    a.ambientSky = mix(a.skyZenith, a.skyHorizon, 0.42) * mix(0.22, 0.36, a.dayFactor);
     a.ambientSky += vec3(0.018, 0.034, 0.072) * a.nightFactor * mix(1.0, 0.65, a.rainFactor);
     a.ambientGround = mix(vec3(0.010, 0.016, 0.032), vec3(0.095, 0.084, 0.068), a.dayFactor);
     a.ambientGround = mix(a.ambientGround, vec3(0.115, 0.056, 0.032), a.sunsetFactor * 0.52);

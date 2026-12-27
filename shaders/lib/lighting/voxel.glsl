@@ -156,14 +156,14 @@ void classifyVoxelBlock(
     // --- Pure Spectral Emitters ---
     if (blockId == 10017) {
         // Fire (blackbody orange)
-        outAlbedoOcc = vec4(vec3(1.00, 0.42, 0.08), 0.50);
-        outEmitRad   = vec4(vec3(1.00, 0.42, 0.08) * (10.5 * emMul), 0.45);
+        outAlbedoOcc = vec4(vec3(1.00, 0.42, 0.08), 0.45);
+        outEmitRad   = vec4(vec3(1.00, 0.42, 0.08) * (14.0 * emMul), 0.45);
         return;
     }
     if (blockId == 10018) {
         // Soul Fire (electric cyan)
-        outAlbedoOcc = vec4(vec3(0.08, 0.86, 1.00), 0.50);
-        outEmitRad   = vec4(vec3(0.08, 0.86, 1.00) * (11.5 * emMul), 0.45);
+        outAlbedoOcc = vec4(vec3(0.08, 0.86, 1.00), 0.45);
+        outEmitRad   = vec4(vec3(0.08, 0.86, 1.00) * (15.0 * emMul), 0.45);
         return;
     }
     if (blockId == 10019) {
@@ -174,29 +174,29 @@ void classifyVoxelBlock(
     }
     if (blockId == 10021) {
         // Redstone / Crimson torches & cinnabar
-        outAlbedoOcc = vec4(vec3(1.00, 0.08, 0.05), 0.50);
-        outEmitRad   = vec4(vec3(1.00, 0.08, 0.05) * (7.5 * emMul), 0.36);
+        outAlbedoOcc = vec4(vec3(1.00, 0.08, 0.05), 0.45);
+        outEmitRad   = vec4(vec3(1.00, 0.08, 0.05) * (10.2 * emMul), 0.36);
         return;
     }
     if (blockId == 10022) {
         // Soul Torch / Soul Lantern / Soul Campfire
-        outAlbedoOcc = vec4(vec3(0.09, 0.86, 1.00), 0.50);
-        outEmitRad   = vec4(vec3(0.09, 0.86, 1.00) * (10.5 * emMul), 0.42);
+        outAlbedoOcc = vec4(vec3(0.09, 0.86, 1.00), 0.45);
+        outEmitRad   = vec4(vec3(0.09, 0.86, 1.00) * (14.2 * emMul), 0.42);
         return;
     }
     if (blockId == 10023) {
         // Sea Lantern / Beacon / Conduit / Sea Pickle
         bool isFull = (blockLightAttr >= 14.0);
-        outAlbedoOcc = vec4(vec3(0.52, 0.94, 1.00), isFull ? 1.00 : 0.50);
-        outEmitRad   = vec4(vec3(0.52, 0.94, 1.00) * ((isFull ? 12.0 : 9.0) * emMul), isFull ? 1.00 : 0.48);
+        outAlbedoOcc = vec4(vec3(0.52, 0.94, 1.00), isFull ? 1.00 : 0.45);
+        outEmitRad   = vec4(vec3(0.52, 0.94, 1.00) * ((isFull ? 12.0 : 12.2) * emMul), isFull ? 1.00 : 0.48);
         return;
     }
     if (blockId == 10024) {
         // Verdant Froglight / Copper Torch / Copper Lantern / Glow Lichen
         vec3 col = mix(vec3(0.24, 1.00, 0.50), hotHue, 0.35);
         bool isFull = (blockLightAttr >= 14.0 && maxOf(safeAlb) > 0.25);
-        outAlbedoOcc = vec4(clamp(col, vec3(0.0), vec3(1.0)), isFull ? 1.00 : 0.50);
-        outEmitRad   = vec4(col * (9.5 * emMul), isFull ? 1.00 : 0.42);
+        outAlbedoOcc = vec4(clamp(col, vec3(0.0), vec3(1.0)), isFull ? 1.00 : 0.45);
+        outEmitRad   = vec4(col * ((isFull ? 9.5 : 12.8) * emMul), isFull ? 1.00 : 0.42);
         return;
     }
     if (blockId == 10025) {
@@ -213,8 +213,8 @@ void classifyVoxelBlock(
             outEmitRad   = vec4(violet * (7.2 * emMul), 1.00);
         } else {
             // Amethyst cluster / buds / chorus flower
-            float power = (blockLightAttr >= 4.5 || maxOf(hotSampleLin) > 0.35) ? 10.0 : 6.5;
-            outAlbedoOcc = vec4(clamp(violet, vec3(0.0), vec3(1.0)), 0.50);
+            float power = (blockLightAttr >= 4.5 || maxOf(hotSampleLin) > 0.35) ? 13.2 : 8.8;
+            outAlbedoOcc = vec4(clamp(violet, vec3(0.0), vec3(1.0)), 0.45);
             outEmitRad   = vec4(violet * (power * emMul), 0.55);
         }
         return;
@@ -223,15 +223,15 @@ void classifyVoxelBlock(
         // Pearlescent Froglight / End Rod / Trial Spawner / Vault
         vec3 col = mix(vec3(1.00, 0.86, 0.92), hotHue, 0.45);
         bool isFull = (blockLightAttr >= 14.0);
-        outAlbedoOcc = vec4(clamp(col, vec3(0.0), vec3(1.0)), isFull ? 1.00 : 0.50);
-        outEmitRad   = vec4(col * (9.5 * emMul), isFull ? 1.00 : 0.40);
+        outAlbedoOcc = vec4(clamp(col, vec3(0.0), vec3(1.0)), isFull ? 1.00 : 0.45);
+        outEmitRad   = vec4(col * ((isFull ? 9.5 : 12.8) * emMul), isFull ? 1.00 : 0.40);
         return;
     }
     if (blockId == 10027) {
         // Colored Candles (dyed candle hue + warm flame tip)
         vec3 col = mix(hotHue, vec3(1.00, 0.66, 0.28), 0.28);
-        outAlbedoOcc = vec4(clamp(col, vec3(0.0), vec3(1.0)), 0.50);
-        outEmitRad   = vec4(col * (6.5 * emMul), 0.32);
+        outAlbedoOcc = vec4(clamp(col, vec3(0.0), vec3(1.0)), 0.45);
+        outEmitRad   = vec4(col * (8.8 * emMul), 0.32);
         return;
     }
     if (blockId == 10028) {
@@ -245,8 +245,8 @@ void classifyVoxelBlock(
     }
     if (blockId == 10008) {
         // Classic Warm Partial Emitters (Torch, Lantern, Campfire, Glow Berries)
-        outAlbedoOcc = vec4(vec3(1.00, 0.54, 0.16), 0.50);
-        outEmitRad   = vec4(vec3(1.00, 0.54, 0.16) * (9.5 * emMul), 0.38);
+        outAlbedoOcc = vec4(vec3(1.00, 0.54, 0.16), 0.45);
+        outEmitRad   = vec4(vec3(1.00, 0.54, 0.16) * (12.8 * emMul), 0.38);
         return;
     }
     if (blockId == 10009) {
@@ -288,7 +288,7 @@ void classifyVoxelBlock(
     }
 
     // Universal fallback for any unknown/modded light-emitting block
-    if (blockLightAttr >= 1.0) {
+    if (blockLightAttr >= 2.0) {
         float strength = safePow(clamp(blockLightAttr / 15.0, 0.0, 1.0), 1.4) * 10.0 * emMul;
         outEmitRad = vec4(hotHue * strength, 0.75);
     }
@@ -309,6 +309,14 @@ void packVoxelVertexData(
     out vec4 outAlbOcc,
     out vec4 outEmit
 ) {
+    // Reject unbound OpenGL default at_midBlock = vec4(0, 0, 0, 1) from entities/held items
+    if (dot(midBlock.xyz, midBlock.xyz) <= 0.25) {
+        outVC = ivec3(0);
+        outValid = false;
+        outAlbOcc = vec4(0.0);
+        outEmit = vec4(0.0);
+        return;
+    }
     vec3 blockCenterFeet = feetPos + midBlock.xyz * (1.0 / 64.0);
     outVC = feetToVoxelCoord(blockCenterFeet, camPos);
     outValid = inVoxelBounds(outVC);
@@ -393,6 +401,29 @@ vec3 traceVoxelShadowRay(
     return trans;
 }
 
+// Unified analytical ray-sphere hit test for partial emitters (torches, lanterns, candles, buds)
+bool rayHitsEmitterSphere(vec3 originV, vec3 dir, vec3 center, float rad, out float tHit) {
+    vec3 toC = center - originV;
+    float d2 = dot(toC, toC);
+    float r2 = rad * rad;
+    if (d2 <= r2) {
+        tHit = 0.0;
+        return true;
+    }
+    float proj = dot(toC, dir);
+    if (proj <= 0.0) {
+        tHit = 0.0;
+        return false;
+    }
+    float dPerp2 = max(d2 - proj * proj, 0.0);
+    if (dPerp2 > r2) {
+        tHit = 0.0;
+        return false;
+    }
+    tHit = max(proj - sqrt(max(r2 - dPerp2, 0.0)), 0.0);
+    return true;
+}
+
 // ------------------------------------------------------------------------------
 // Exact 3D Amanatides-Woo DDA Hemisphere Path-Trace Ray
 // Collects near direct emitters (wNear), multi-bounce GI, and sky transmittance
@@ -412,6 +443,24 @@ vec3 traceVoxelHemisphereRay(
     skyTrans = vec3(1.0);
 
     ivec3 vc = ivec3(floor(originV));
+    // Test starting voxel before stepping so the 1x1 block directly beneath a torch
+    // (whose biased origin lies inside the torch voxel) smoothly sees the torch above it.
+    if (inVoxelBounds(vc)) {
+        vec4 startEm = texelFetch(voxelEmitTex, vc, 0);
+        if (startEm.a > 0.01) {
+            float startOcc = texelFetch(voxelAlbedoTex, vc, 0).a;
+            if (startOcc >= 0.72) {
+                return startEm.rgb;
+            }
+            float rad = clamp(startEm.a * 0.90, 0.32, 0.43);
+            float tHit;
+            if (rayHitsEmitterSphere(originV, dir, vec3(vc) + 0.5, rad, tHit)) {
+                float wNear = 1.0 - smoothstep(3.0, 5.0, tHit);
+                return startEm.rgb * wNear;
+            }
+        }
+    }
+
     ivec3 stepDir = ivec3(
         dir.x >= 0.0 ? 1 : -1,
         dir.y >= 0.0 ? 1 : -1,
@@ -453,19 +502,16 @@ vec3 traceVoxelHemisphereRay(
 
         // Direct emitter hit paired cleanly with far-field RIS NEE (wNear + wFar == 1.0)
         if (em.a > 0.01) {
-            bool acceptEmit = true;
-            if (occ < 0.72 && t >= 1.6) {
-                vec3 center = vec3(vc) + 0.5;
-                vec3 toC = center - originV;
-                float proj = max(dot(toC, dir), 0.0);
-                float dPerp2 = max(dot(toC, toC) - proj * proj, 0.0);
-                float rad = em.a * 0.62;
-                acceptEmit = (dPerp2 <= rad * rad);
-            }
-            if (acceptEmit) {
+            if (occ >= 0.72) {
                 float wNear = 1.0 - smoothstep(3.0, 5.0, t);
                 radiance += em.rgb * throughput * wNear;
-                if (occ >= 0.72) {
+                return radiance;
+            } else {
+                float rad = clamp(em.a * 0.90, 0.32, 0.43);
+                float tHit;
+                if (rayHitsEmitterSphere(originV, dir, vec3(vc) + 0.5, rad, tHit)) {
+                    float wNear = 1.0 - smoothstep(3.0, 5.0, tHit);
+                    radiance += em.rgb * throughput * wNear;
                     return radiance;
                 }
             }

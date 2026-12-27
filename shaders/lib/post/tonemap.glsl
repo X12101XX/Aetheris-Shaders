@@ -73,9 +73,10 @@ vec3 tonemapAgX(vec3 val) {
         -0.016493938717834573, -0.016493938717834257, 1.2519364065950405
     );
 
-    // Wide 18-stop dynamic range so lava rivers, sun disk & amethyst cores roll off smoothly
+    // Balanced wide dynamic range preserves crisp middle grey (~0.45 sRGB)
+    // while rolling lava rivers, sun disk & amethyst cores off smoothly
     const float minEv = -11.5;
-    const float maxEv =  6.5;
+    const float maxEv =  4.65;
 
     vec3 c = agxMat * max(val, vec3(1e-6));
     c = clamp(log2(max(c, vec3(1e-6))), vec3(minEv), vec3(maxEv));
@@ -88,15 +89,16 @@ vec3 tonemapAgX(vec3 val) {
     float shadowMask = toeProtect * (1.0 - smoothstep(0.32, 0.68, cLuma));
     float sExp = mix(1.0, float(SHADOW_DEPTH) * 0.92 + 0.08, shadowMask);
     float cCtr = mix(1.0, float(CONTRAST_STRENGTH), toeProtect);
-    const float agxPivot = 0.42;
+    const float agxPivot = 0.44;
     vec3 ratio = max(c / agxPivot, vec3(1e-6));
     c = mix(vec3(0.0), agxPivot * pow(ratio, vec3(cCtr * sExp)), greaterThan(c, vec3(0.0)));
 
-    // Smooth highlight shoulder control
+    // Smooth asymptotic highlight shoulder toward pure 1.0 (no grey clipping on clouds!)
     float roll = float(HIGHLIGHT_ROLLOFF);
     if (roll > 0.01) {
-        vec3 over = max(c - 0.66, vec3(0.0));
-        c -= over * (1.0 - 1.0 / (1.0 + over * roll * 0.65));
+        vec3 over = max(c - 0.76, vec3(0.0));
+        float span = 0.24 * clamp(roll, 0.45, 2.0);
+        c = min(c, vec3(0.76)) + 0.24 * tanh(over / max(span, 0.05));
     }
 
     // Gentle saturation punch in AgX space keeps colored light bounces rich

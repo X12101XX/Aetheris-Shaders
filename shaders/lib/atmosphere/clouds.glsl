@@ -1,5 +1,5 @@
 // ==============================================================================
-// Aetheris Shaders — Coexisting 3D Volumetric Cumulus Clouds & Planar Cloud Layer
+// Aetheris Shaders — Coexisting Volumetric Low Clouds and Layered Mid / High Clouds
 // Hardware-accelerated noisetex + seam-free 3D Worley cauliflower sculpting,
 // empty-space skipping, 3-octave Beer-Powder multi-scattering, cloud-to-cloud
 // self-shadowing, terrain depth feathering & synchronized cloud shadows.
@@ -19,6 +19,12 @@ uniform sampler2D noisetex;
 
 const float CLOUD_EARTH_R = 31250.0;
 
+const float CLOUD_PROXY_HEIGHT = 0.27;
+
+float cloudDepth(float rainFactor) {
+    return mix(120.0, 205.0, rainFactor);
+}
+
 // Exact cancellation-free curved-shell altitude above sea level (matches spherical intersection)
 float getCloudCurvedAlt(vec3 pos, vec3 camPos) {
     vec2 dXZ = pos.xz - camPos.xz;
@@ -36,31 +42,36 @@ float sampleCloudBase(vec3 pos, float heightFrac, float time, float coverage, fl
 
     // Low-frequency weather fronts create realistic clearings & towering cloud banks
     float weather = smoothTexNoise2D(noisetex, worldXZ * 0.00072 + vec2(3.7, 8.1), noiseRes);
-    float macro   = texFbm2D(noisetex, worldXZ * 0.0022, 2, noiseRes);
-    float cellRaw = smoothTexNoise2D(noisetex, worldXZ * 0.0054 + vec2(5.2, 1.3), noiseRes);
+    float macro   = texFbm2D(noisetex, worldXZ * 0.0042, 2, noiseRes);
+    float cellRaw = smoothTexNoise2D(noisetex, worldXZ * vec2(0.009, 0.015) + vec2(5.2, 1.3), noiseRes);
     // Gentle parabolic rounding centered at ~0.5 for crisp distinct puff clusters
     float cellBillow = cellRaw * 0.72 + (1.0 - sq(cellRaw * 2.0 - 1.0)) * 0.28 - 0.045;
 
-    float baseNoise = macro * 0.60 + cellBillow * 0.26 + weather * 0.14;
+    // St / Sc occupy stable fronts, Cu / Cb grow in convective regions.
+    cloudType = smoothstep(0.22, 0.71, weather);
+    float storm = rainFactor * smoothstep(0.45, 0.79, weather);
+    float h = heightFrac;
+    float localTop = mix(0.37, 0.78, cloudType) + 0.22 * storm;
+    float anvil = storm * smoothstep(0.65, 0.82, h);
+    float crown = smoothstep(0.27, localTop, h);
+    float threshold = mix(0.71, 0.32, coverage) + 0.067 * (1.0 - rainFactor) + 0.095 * crown - 0.19 * anvil;
+    float baseNoise = macro * 0.56 + cellBillow * 0.31 + weather * 0.13;
+    float towers = smoothstep(threshold, threshold + 0.20, baseNoise);
+    towers *= 1.0 - smoothstep(localTop * mix(0.53, 0.90, anvil), localTop, h);
 
-    // Cloud type varies from fair-weather flat cumulus to towering congestus / stormy thunderheads
-    cloudType = smoothstep(0.36, 0.76, weather * 0.55 + macro * 0.45);
-    float localTop = mix(0.46, 0.96, saturate(cloudType + rainFactor * 0.34));
+    // Low flat mist banks and rolling rows with gaps between the rolls.
+    float stratus = (1.0 - smoothstep(0.025, 0.17, weather)) * (0.42 + 0.24 * macro);
+    float rolls = smoothstep(0.57, 0.87, cellRaw + 0.32 * (macro - 0.5));
+    float sc = rolls * (1.0 - cloudType) * smoothstep(0.12, 0.32, weather);
+    float low = mix(0.43, 1.0, rainFactor) * max(stratus, sc) * (1.0 - smoothstep(0.15, 0.30 + 0.14 * rolls, h));
 
-    // Crisp condensation floor + rounded upper dome + subtle storm anvil spread
-    float bottomFade = smoothstep(0.0, 0.13, heightFrac);
-    float topFade    = smoothstep(localTop, max(localTop * 0.36, 0.16), heightFrac);
-    float heightMask = bottomFade * topFade;
-    if (heightMask <= 0.001) return 0.0;
-
-    float domeTaper = mix(0.0, 0.11, smoothstep(0.28, localTop, heightFrac)) * (1.0 - rainFactor * 0.45);
-    float anvil     = rainFactor * smoothstep(0.55, 0.85, heightFrac) * smoothstep(1.0, 0.80, heightFrac) * 0.10;
-
-    float effCov    = saturate(coverage + (weather - 0.5) * 0.22 * (1.0 - rainFactor * 0.60));
-    float threshold = mix(0.68, 0.24, effCov) + domeTaper - anvil;
-
-    float shaped = baseNoise * mix(0.76, 1.0, heightMask);
-    return smoothstep(threshold, threshold + 0.23, shaped) * heightMask;
+    // Mammatus hang below the storm base. Only sample pockets near that base.
+    float floorH = 0.025 + 0.17 * storm;
+    if (storm > 0.0 && h < 0.30) {
+        float pockets = smoothTexNoise2D(noisetex, (pos.xz + wind) * 0.023, noiseRes);
+        floorH -= 0.18 * storm * smoothstep(0.18, 0.85, pockets);
+    }
+    return max(towers, low) * smoothstep(floorH, floorH + 0.10, h);
 }
 
 // Apply 3D volumetric cauliflower Worley + wispy noisetex erosion to an already-sampled 2D base density
@@ -70,29 +81,31 @@ float erodeCloudDensity(float base, vec3 pos, float heightFrac, float time, int 
 
     const float noiseRes = float(noiseTextureResolution);
     // Upward thermal convection drift makes cumulus turrets gently billow over time
-    vec3 dp = (pos + vec3(time * 3.6, -time * 0.45, time * 1.75)) * 0.0092;
+    vec3 dp = (pos + vec3(time * 3.6, -time * 0.45, time * 1.75)) * 0.027;
 
     float detail;
     if (detailLevel == 1) {
         float n3 = smoothTexNoise3D(noisetex, dp, noiseRes);
         detail = mix(n3, 1.0 - sq(n3 * 2.0 - 1.0), 0.42);
     } else {
-        float wPuff = worley3DFast(dp * 1.15);
+        vec3 puffPos = dp;
+        puffPos.xz = mat2(0.8, 0.6, -0.6, 0.8) * dp.xz;
+        float wPuff = worley3DFast(puffPos * 1.15);
         float wisp  = smoothTexNoise3D(noisetex, dp * 2.45 + vec3(4.3, -time * 0.08, 7.1), noiseRes);
         if (detailLevel >= 3) {
             float fineWisp = smoothTexNoise3D(noisetex, dp * 4.90 - vec3(time * 0.14, 1.9, time * 0.09), noiseRes);
             wisp = wisp * 0.68 + fineWisp * 0.32;
         }
         // Plump Worley cauliflower domes in mid-body, wispy wind-sheared tufts along upper crowns
-        detail = mix(wPuff, wisp, mix(0.28, 0.56, smoothstep(0.35, 0.92, heightFrac)));
+        detail = mix(wPuff, wisp, mix(0.46, 0.62, smoothstep(0.35, 0.92, heightFrac)));
     }
 
-    float erodeStrength = mix(0.32, 0.56, smoothstep(0.06, 0.84, heightFrac));
-    float erode = (1.0 - detail) * erodeStrength * (1.0 - base * 0.48);
+    float erodeStrength = mix(0.46, 0.73, smoothstep(0.06, 0.84, heightFrac));
+    float erode = (1.0 - detail) * erodeStrength * (1.0 - base * 0.26);
     float d = remap(base, erode, 1.0, 0.0, 1.0);
 
     // Denser sculpted crowns with softly grounded condensation bases
-    return d * mix(0.74, 1.18, smoothstep(0.0, 0.42, heightFrac));
+    return d * mix(0.77, 1.15, detail) * mix(0.74, 1.18, smoothstep(0.0, 0.42, heightFrac));
 }
 
 // Sculpted 3D towering cumulus density field (2D early-out -> 3D Worley cauliflower + wispy turbulence)
@@ -112,15 +125,24 @@ float getFastCloudShadow(vec3 worldPos, vec3 lightDir, float time, float rainStr
     return 1.0;
 #else
     if (lightDir.y < 0.06) return 1.0;
-    float t = (CLOUD_ALTITUDE + 42.0 - worldPos.y) / max(lightDir.y, 0.16);
+    float t = (CLOUD_ALTITUDE + CLOUD_PROXY_HEIGHT * cloudDepth(rainStrength) - worldPos.y) / max(lightDir.y, 0.16);
     if (t < 0.0 || t > 2200.0) return 1.0;
     vec3 p = worldPos + lightDir * t;
     float cov = mix(CLOUD_COVERAGE, 0.86, rainStrength);
     float ct = 0.0;
-    float d = sampleCloudBase(p, 0.34, time, cov, rainStrength, ct);
+    float d = sampleCloudBase(p, CLOUD_PROXY_HEIGHT, time, cov, rainStrength, ct);
     return mix(1.0, 0.32, saturate(d * 1.45));
 #endif
 #endif
+}
+
+// Mid and high decks share a wind field with their projected shadows.
+vec2 cloudPlaneUV(vec2 xz, float time, float speed) {
+    return (xz + vec2(1.0, 0.38) * (time * speed)) * 0.001;
+}
+
+float cloudFront(vec2 uv) {
+    return smoothTexNoise2D(noisetex, uv + vec2(16.2, 7.3), float(noiseTextureResolution));
 }
 
 // Fast cloud shadow projection onto terrain & water (works with either or both layers!)
@@ -132,25 +154,22 @@ float getCloudShadow(vec3 worldPos, vec3 lightDir, float time, float rainStrengt
     float shadow = 1.0;
 #ifdef VOLUMETRIC_CLOUDS
     {
-        float t = (CLOUD_ALTITUDE + 42.0 - worldPos.y) / max(lightDir.y, 0.16);
+        float t = (CLOUD_ALTITUDE + CLOUD_PROXY_HEIGHT * cloudDepth(rainStrength) - worldPos.y) / max(lightDir.y, 0.16);
         if (t >= 0.0 && t <= 2200.0) {
             vec3 p = worldPos + lightDir * t;
             float cov = mix(CLOUD_COVERAGE, 0.86, rainStrength);
             float ct = 0.0;
-            float d = sampleCloudBase(p, 0.34, time, cov, rainStrength, ct);
+            float d = sampleCloudBase(p, CLOUD_PROXY_HEIGHT, time, cov, rainStrength, ct);
             shadow = min(shadow, mix(1.0, 0.38, saturate(d * 1.45)));
         }
     }
 #endif
 #ifdef PLANAR_CLOUDS
     {
-        const float noiseRes = float(noiseTextureResolution);
-        float tP = (CLOUD_ALTITUDE + 360.0 - worldPos.y) / max(lightDir.y, 0.20);
+        float tP = (CLOUD_ALTITUDE + 240.0 - worldPos.y) / max(lightDir.y, 0.20);
         if (tP >= 0.0 && tP <= 3200.0) {
-            vec2 pp = (worldPos.xz + lightDir.xz * tP) * 0.00050 + vec2(time * 0.0038, time * 0.0016);
-            float str = texFbm2D(noisetex, pp * 1.65, 2, noiseRes);
-            float pShad = mix(1.0, 0.88, smoothstep(0.56, 0.88, str) * (1.0 - rainStrength * 0.72));
-            shadow *= pShad;
+            vec2 pp = cloudPlaneUV(worldPos.xz + lightDir.xz * tP, time, 5.2);
+            shadow *= 1.0 - 0.10 * smoothstep(0.66, 0.92, cloudFront(pp)) - 0.12 * rainStrength;
         }
     }
 #endif
@@ -159,40 +178,120 @@ float getCloudShadow(vec3 worldPos, vec3 lightDir, float time, float rainStrengt
 }
 
 // ------------------------------------------------------------------------------
-// High-Altitude Planar Cloud Layer (Wind-Swept Cirrus Filaments + Stratus Veil)
-// Independently controlled by #ifdef PLANAR_CLOUDS (default ON, coexists with 3D!)
-// ------------------------------------------------------------------------------
+// Jittered elliptical cells. The compact kernel vanishes before any of
+// the four candidate centres can exit the neighbourhood.
+float cloudCells(vec2 uv, float radius) {
+    vec2 base = floor(uv);
+    vec2 f = fract(uv);
+    float d2 = 1.0;
+    for (int i = 0; i < 4; ++i) {
+        vec2 offset = vec2(i % 2, i / 2);
+        vec2 d = f - offset - (hash22(base + offset) - 0.5) * 0.54;
+        d2 = min(d2, dot(d,d));
+    }
+    return 1.0 - smoothstep(0.02, radius * radius, d2);
+}
+
+// A single isolated formation per selected weather cell. Keep its entire
+// silhouette inside the cell so panning across a boundary cannot cut it off.
+vec4 lenticularCloud(vec2 p, AtmosphereParams a, vec3 lit, float warp) {
+    vec2 cell = floor(p + 0.5);
+    vec2 seed = hash22(cell + vec2(33.7, 15.2));
+    vec2 q = p - cell - (seed - 0.5) * 0.24;
+    float tilt = (seed.y - 0.5) * 0.55;
+    q.y += tilt * q.x;
+    q *= mix(1.0, 1.32, seed.y);
+    float choice = hash12(cell + vec2(62.4, 8.3));
+    if (choice >= 0.32 || abs(q.x) > 0.37 || abs(q.y) > 0.25) return vec4(0.0);
+
+    float glow = 0.32 * a.dayFactor + a.sunsetFactor + 0.16 * a.nightFactor;
+    // Staggered lens caps, each with a cool belly and a sunlit lip.
+    vec4 stack = vec4(0.0);
+    for (int i = 0; i < 3; i++) {
+        float level = float(i);
+        vec2 uv = (q - vec2(0.017, 0.056) * (level - 1.0))
+                / vec2(0.30 - 0.057 * level, 0.061 - level * 0.008);
+        uv.y += 0.22 * uv.x * uv.x + warp * 0.16;
+        float r = dot(uv,uv);
+        float mask = 1.0 - smoothstep(0.63, 1.08, r);
+        vec3 color = lit * (0.67 + 0.30 * smoothstep(-0.5,0.65,uv.y));
+        color += mix(vec3(0.32,0.46,1.0),vec3(1.0,0.54,0.27),level * 0.5)
+               * glow * smoothstep(0.32,0.89,r);
+        stack.rgb = mix(stack.rgb, color, mask);
+        stack.a = max(stack.a, mask);
+    }
+    return vec4(stack.rgb, stack.a * 0.88);
+
+}
+
+// Straight alpha here. Callers premultiply once when placing behind the volume.
 vec4 evaluatePlanarClouds(vec3 dir, vec3 camPos, AtmosphereParams a, float time) {
 #ifndef PLANAR_CLOUDS
     return vec4(0.0);
 #else
-    if (dir.y < 0.022) return vec4(0.0);
-    float planarAlt = CLOUD_ALTITUDE + 360.0;
-    if (camPos.y >= planarAlt - 10.0) return vec4(0.0);
-    float dist = (planarAlt - camPos.y) / max(dir.y, 0.042);
-    if (dist < 0.0 || dist > 18000.0) return vec4(0.0);
+    if (dir.y <= 0.022) return vec4(0.0);
+    const float res = float(noiseTextureResolution);
+    float fade = smoothstep(0.022, 0.18, dir.y);
+    float mu = saturate(dot(dir, a.lightDir));
+    float rain = a.rainFactor;
+    vec3 light = a.directColor * (0.18 + 0.12 * pow5(mu));
+    vec3 fill = mix(a.skyHorizon, a.skyZenith, 0.32);
+    vec3 rose = a.skySunsetTint * vec3(0.88, 0.65, 0.92);
+    vec4 sky = vec4(0.0);
 
-    const float noiseRes = float(noiseTextureResolution);
-    vec2 p = (camPos.xz + dir.xz * dist) * 0.00044 + vec2(time * 0.0036, time * 0.0015);
-    // Anisotropic domain-warped high-altitude cirrus streaks + soft stratus veil
-    float warp    = texFbm2D(noisetex, p * 1.45, 2, noiseRes);
-    vec2 streakUV = vec2(p.x * 2.10 + warp * 1.25, p.y * 0.92 - warp * 0.50);
-    float cirrus  = texFbm2D(noisetex, streakUV, 3, noiseRes);
-    float stratus = texFbm2D(noisetex, p * 0.92 + vec2(-time * 0.0012, time * 0.0018), 2, noiseRes);
+    // Ice crystals: Ci brush strokes, Cc scales and a Cs veil with a 22 degree halo.
+    float highDist = (CLOUD_ALTITUDE + 560.0 - camPos.y) / dir.y;
+    if (highDist > 0.0) {
+        vec2 p = cloudPlaneUV(camPos.xz + dir.xz * highDist, time, 9.0);
+        float front = cloudFront(p * 0.64);
+        float bend = texFbm2D(noisetex, p * 1.65, 2, res) - 0.5;
+        vec2 q = vec2(p.x, p.y + 0.22 * p.x + 0.39 * bend);
+        float strands = texFbm2D(noisetex, q * vec2(4.6, 32.0), 3, res);
+        float ci = smoothstep(0.43, 0.81, strands + bend * 0.32) * smoothstep(0.48, 0.81, front);
+        float breakup = smoothTexNoise2D(noisetex, q * 13.0, res);
+        float cc = cloudCells(q * vec2(17.0, 23.0) + vec2(breakup, -breakup) * 0.36,
+                              0.31 + 0.36 * breakup)
+                 * smoothstep(0.72, 0.93, front - 0.25 * bend)
+                 * smoothstep(0.44, 0.76, breakup);
+        float cs = smoothstep(0.53, 0.92, front + rain * 0.32);
+        float halo = exp(-sq((mu - 0.92718) * 115.0)) * cs;
+        float alpha = 0.25 * ci + 0.27 * cc + 0.10 * cs + 0.18 * halo;
+        vec3 col = light + fill * 0.65 + rose + a.directColor * halo * 0.24;
 
-    float wispBand = smoothstep(0.54, 0.86, cirrus) * (0.65 + 0.35 * smoothstep(0.45, 0.80, warp));
-    float cAlpha   = wispBand * 0.28 + smoothstep(0.56, 0.86, stratus) * 0.14;
-    float horizFade = smoothstep(0.022, 0.19, dir.y) * exp(-dist * 0.000075);
-    float alpha = saturate(cAlpha) * horizFade * (1.0 - a.rainFactor * 0.78);
-    if (alpha <= 0.002) return vec4(0.0);
+        // Rare pearlescent folds near twilight, then cold luminous noctilucent threads.
+        float pearl = (a.sunsetFactor + 0.28 * a.dayFactor) * smoothstep(0.54, 0.84, front)
+                    * smoothstep(0.24,0.68,strands + bend);
+        vec3 iridescence = 0.5 + 0.5 * cos(vec3(0.0, 2.1, 4.2) + bend * 12.0 + strands * 3.0);
+        float night = a.nightFactor * smoothstep(0.23, 0.50, dir.y) * smoothstep(0.49, 0.78, strands)
+                    * (1.0 - smoothstep(0.20, 0.48, front));
+        col += iridescence * pearl * 0.84 + vec3(0.12, 0.43, 0.82) * night;
+        alpha += 0.54 * pearl + 0.74 * night;
+        sky = vec4(col, saturate(alpha) * fade * exp(-highDist * 0.00008)
+                      * (1.0 - 0.76 * rain) * smoothstep(0.0, 35.0, highDist));
+    }
 
-    float cosTheta = dot(dir, a.lightDir);
-    float forward  = 0.56 + 1.15 * phaseHG(cosTheta, 0.64);
-    float rimGlow  = safePow(saturate(cosTheta), 6.0) * 0.35;
-    vec3 col = a.directColor * (0.14 * forward + 0.12 * rimGlow)
-             + mix(a.skyHorizon, a.skyZenith, 0.28) * 0.64
-             + a.skySunsetTint * (0.58 + 0.42 * safePow(saturate(cosTheta * 0.5 + 0.5), 2.0));
-    return vec4(max(col, vec3(0.0)), alpha);
+    // Ac banks, a milky As sheet, and a dark continuous Ns curtain in rain.
+    float midDist = (CLOUD_ALTITUDE + 240.0 - camPos.y) / dir.y;
+    if (midDist <= 0.0) return sky;
+    vec2 p = cloudPlaneUV(camPos.xz + dir.xz * midDist, time, 5.2);
+    float front = cloudFront(p);
+    float warp = texFbm2D(noisetex, p * 3.6, 2, res) - 0.5;
+    vec2 q = vec2(p.x + warp * 0.075, p.y - p.x * 0.28 + warp * 0.13);
+    float ac = cloudCells(q * vec2(7.2, 12.0), 0.57 + 0.24 * warp)
+             * smoothstep(0.68, 0.91, front + warp * 0.38)
+             * smoothstep(-0.06, 0.19, warp);
+    float sheet = smoothstep(0.80, 1.03, front + warp * 0.21);
+    float ns = rain * (0.83 + 0.16 * warp);
+    vec3 col = fill * (0.73 - 0.21 * sheet) + light * (1.08 - 0.42 * ac) + rose;
+    col = mix(col, fill * (0.45 + 0.23 * warp), rain);
+    vec4 rare = lenticularCloud(p * 0.87 + vec2(0.15,-0.46), a, fill * 0.61 + light + rose, warp);
+    rare.a *= (1.0 - rain) * smoothstep(0.12, 0.36, dir.y);
+    float ordinary = saturate(ac * 0.46 + sheet * 0.28 + ns) * (1.0 - rare.a);
+    float alpha = ordinary + rare.a;
+    col = (col * ordinary + rare.rgb * rare.a) / max(alpha,1e-5);
+    alpha *= fade * exp(-midDist * 0.00011) * smoothstep(0.0, 35.0, midDist);
+    float behind = sky.a * (1.0 - alpha);
+    return vec4((col * alpha + sky.rgb * behind) / max(alpha + behind, 1e-5), alpha + behind);
 #endif
 }
 
@@ -205,7 +304,7 @@ bool rayMightHitClouds(vec3 worldDir, vec3 camPos, float maxDist, float rainFact
     return false;
 #else
     float cloudBase = CLOUD_ALTITUDE;
-    float cloudTop  = cloudBase + mix(120.0, 175.0, rainFactor);
+    float cloudTop  = cloudBase + cloudDepth(rainFactor);
     if (camPos.y >= cloudBase - 2.0) {
         return camPos.y <= cloudTop + 2.0 || worldDir.y < -0.005;
     }
@@ -245,8 +344,8 @@ vec4 renderVolumetricCloudsCore(
     return vec4(planarOnly.rgb * planarOnly.a, planarOnly.a);
 #else
     float cloudBase = CLOUD_ALTITUDE;
-    // Tall sculpted 3D cumulus deck (120 blocks clear -> 175 blocks stormy thunderheads!)
-    float cloudThickness = mix(120.0, 175.0, a.rainFactor);
+    // Tall sculpted 3D cumulus deck (120 blocks clear -> 205 blocks stormy thunderheads!)
+    float cloudThickness = cloudDepth(a.rainFactor);
     float cloudTop = cloudBase + cloudThickness;
 
     // Fast early-out when well below cloud base and looking below horizon
@@ -575,7 +674,7 @@ vec4 renderFastCloudReflection(vec3 worldDir, vec3 camPos, AtmosphereParams a, f
 
 #ifdef VOLUMETRIC_CLOUDS
     {
-        float planeAlt = CLOUD_ALTITUDE + 36.0;
+        float planeAlt = CLOUD_ALTITUDE + CLOUD_PROXY_HEIGHT * cloudDepth(a.rainFactor);
         float deltaY = planeAlt - camPos.y;
         if (deltaY > 1.0) {
             float dist = deltaY / (dir.y + 0.052);
@@ -584,7 +683,7 @@ vec4 renderFastCloudReflection(vec3 worldDir, vec3 camPos, AtmosphereParams a, f
                 float coverage = mix(CLOUD_COVERAGE, 0.86, a.rainFactor);
 
                 float ct = 0.0;
-                float d = sampleCloudBase(hitPos, 0.34, time, coverage, a.rainFactor, ct);
+                float d = sampleCloudBase(hitPos, CLOUD_PROXY_HEIGHT, time, coverage, a.rainFactor, ct);
 
                 if (d > 0.002) {
                     vec3 lDir = a.lightDir;

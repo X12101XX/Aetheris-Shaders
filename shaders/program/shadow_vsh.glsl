@@ -20,6 +20,7 @@ uniform vec3 cameraPosition;
 uniform float frameTimeCounter;
 uniform float rainStrength;
 uniform int entityId;
+uniform int renderStage;
 
 layout(rgba8) writeonly uniform image3D voxelAlbedoImg;
 layout(rgba16f) writeonly uniform image3D voxelEmitImg;
@@ -57,8 +58,18 @@ void main() {
     vec3 feetPos = (shadowModelViewInverse * shadowViewPos).xyz;
 
     // 3D Scene Voxelization (using unwaved feetPos + at_midBlock for exact grid alignment)
-    if (entityId <= 0) {
-        bool isEmit = isEmissiveBlockId(blockId) || (at_midBlock.w >= 1.0);
+    // Triple guard prevents entities & held items (whose unbound at_midBlock defaults to (0,0,0,1))
+    // from ever injecting false emission into the voxel grid.
+    bool isTerrainStage = true;
+#ifdef MC_RENDER_STAGE_TERRAIN_SOLID
+    isTerrainStage = (renderStage == MC_RENDER_STAGE_TERRAIN_SOLID
+                   || renderStage == MC_RENDER_STAGE_TERRAIN_CUTOUT_MIPPED
+                   || renderStage == MC_RENDER_STAGE_TERRAIN_CUTOUT
+                   || renderStage == MC_RENDER_STAGE_TERRAIN_TRANSLUCENT);
+#endif
+    bool hasValidMidBlock = dot(at_midBlock.xyz, at_midBlock.xyz) > 0.25;
+    if (isTerrainStage && hasValidMidBlock && entityId <= 0) {
+        bool isEmit = isEmissiveBlockId(blockId) || (at_midBlock.w >= 2.0);
         bool writeVertex = isEmit ? ((gl_VertexID & 1) == 0) : ((gl_VertexID & 3) == 0);
         if (writeVertex) {
             ivec3 vc;
@@ -85,12 +96,11 @@ void main() {
     vec3 worldPos = feetPos + cameraPosition;
     bool isUpper = texcoord.y < mc_midTexCoord.y;
     vec3 windOffset = computeWindOffset(worldPos, blockId, isUpper, frameTimeCounter, rainStrength, skylight);
-    if (dot(windOffset, windOffset) > 0.0) {
-        feetPos += windOffset;
-        shadowViewPos = shadowModelView * vec4(feetPos, 1.0);
-    }
-
-    vec4 clipPos = gl_ProjectionMatrix * shadowViewPos;
-    gl_Position = distortShadowClipPos(clipPos);
+    feetPos += windOffset;
+    mat4 shadowView = stableShadowView(shadowModelView, gl_ProjectionMatrix, cameraPosition,
+                                       float(shadowMapResolution));
+    vec4 clipPos = gl_ProjectionMatrix * (shadowView * vec4(feetPos, 1.0));
+    gl_Position = projectShadowCaster(clipPos, feetPos, shadowView, gl_ProjectionMatrix,
+                                      vec2(shadowMapResolution), entityId == ENTITY_PLAYER);
 #endif
 }

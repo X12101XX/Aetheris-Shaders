@@ -84,9 +84,10 @@ void main() {
     vBlockCenterFeet = feetPos + at_midBlock.xyz * (1.0 / 64.0);
 
     // Secondary voxelization write (ensures visible terrain & emitters near player are always fresh)
-    bool isEmit = isTerrainEmissiveBlock(blockId) || (at_midBlock.w >= 1.0);
+    bool hasValidMidBlock = dot(at_midBlock.xyz, at_midBlock.xyz) > 0.25;
+    bool isEmit = isTerrainEmissiveBlock(blockId) || (at_midBlock.w >= 2.0);
     bool writeVertex = isEmit ? ((gl_VertexID & 1) == 0) : ((gl_VertexID & 3) == 0);
-    if (writeVertex) {
+    if (hasValidMidBlock && writeVertex) {
         ivec3 vc;
         bool valid;
         vec4 albOcc, emitRad;

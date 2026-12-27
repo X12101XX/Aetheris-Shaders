@@ -18,6 +18,7 @@
 #ifndef DIMENSION_NETHER
 #include "/lib/atmosphere/clouds.glsl"
 #include "/lib/lighting/shadows.glsl"
+#include "/lib/lighting/shadow_history.glsl"
 #endif
 
 uniform sampler2D colortex0;  // Albedo
@@ -26,7 +27,7 @@ uniform sampler2D colortex2;  // blockLight, skyLight, matId/255, vanillaAO
 uniform sampler2D colortex3;  // smoothness, f0, poroSSS, emission
 uniform sampler2D colortex5;  // GTAO + Contact Shadow
 uniform sampler2D colortex6;  // Raw skyRTVis from deferred1
-uniform sampler2D colortex10; // SVGF-denoised RT colored irradiance RGB from deferred5
+uniform sampler2D colortex11; // SVGF-denoised RT colored irradiance RGB from deferred5
 uniform sampler2D depthtex0;
 
 uniform sampler3D voxelEmitTex;
@@ -37,6 +38,7 @@ uniform sampler3D voxelIrradBTex;
 uniform sampler2D shadowtex0;
 uniform sampler2D shadowtex1;
 uniform sampler2D shadowcolor0;
+uniform sampler2D shadowcolor1;
 #endif
 
 uniform mat4 gbufferProjectionInverse;
@@ -102,6 +104,10 @@ vec3 bilateralFilterAOSky(vec2 uv, float centerDepth) {
 }
 
 void main() {
+#ifndef DIMENSION_NETHER
+    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                       float(shadowMapResolution));
+#endif
     float depth = texture(depthtex0, texcoord).r;
     vec4 normData = texture(colortex1, texcoord);
     vec4 matLight = texture(colortex2, texcoord);
@@ -159,6 +165,7 @@ void main() {
     vec3 albedoLinear = texture(colortex0, texcoord).rgb;
     float skyLight    = matLight.g;
     int   matId       = int(floor(matLight.b * 255.0 + 0.5));
+    if (matId == MAT_PLAYER) matId = MAT_ENTITY; // Keep normal entity lighting.
     bool  isHand      = (matId == MAT_HAND) || isHandDepth(depth);
 
 #if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
@@ -167,7 +174,8 @@ void main() {
     float vanillaAO   = mix(0.22, 1.0, matLight.a);
 #endif
 
-    vec3 viewPos  = screenToView(vec3(texcoord, depth), gbufferProjectionInverse);
+    vec2 jitterUV = isHand ? vec2(0.0) : rasterJitterUV(frameCounter, textureSize(depthtex0, 0));
+    vec3 viewPos  = screenToView(vec3(texcoord - jitterUV, depth), gbufferProjectionInverse);
     vec3 feetPos  = viewToFeet(viewPos, gbufferModelViewInverse);
     vec3 worldPos = feetPos + cameraPosition;
     float viewDist = length(feetPos);
@@ -243,18 +251,28 @@ void main() {
     // --------------------------------------------------------------------------
     // 3. Direct Sun / Moon Lighting (Overworld) OR Subtle Cavern Relief (Nether)
     // --------------------------------------------------------------------------
+    float shadowMask = 1.0;
     vec3 directLight = vec3(0.0);
 #ifndef DIMENSION_NETHER
-    float isUnderWater = 0.0;
     vec3 shadowTrans = vec3(1.0);
     if (!isHand) {
+        float playerOcclusion;
         shadowTrans = sampleShadowMap(
-            shadowtex0, shadowtex1, shadowcolor0,
+            shadowtex0, shadowtex1, shadowcolor0, shadowcolor1,
             feetPos, worldGeoN, atm.lightDir,
-            shadowModelView, shadowProjection,
-            dither, frameTimeCounter, cameraPosition,
-            isUnderWater
+            shadowView, shadowProjection,
+            frameTimeCounter, cameraPosition, true, playerOcclusion
         );
+        shadowMask = 1.0 - playerOcclusion;
+        // Near alpha carries player visibility. Values in [2,3] transport
+        // distant visibility through deferred7 until composite saves it.
+        float historyWeight = distantShadowWeight(feetPos, shadowView, shadowProjection);
+        if (historyWeight > 0.0 && shadowTrans.r == shadowTrans.g && shadowTrans.g == shadowTrans.b) {
+            float vis = resolveObjectShadow(shadowTrans.r, feetPos, cameraPosition - previousCameraPosition,
+                                            1.0, historyWeight, frameCounter);
+            shadowTrans = vec3(vis);
+            shadowMask = 2.0 + vis;
+        }
         if (matId != MAT_FOLIAGE && matId != MAT_LEAVES) {
             shadowTrans *= mix(1.0, aoContactSky.g, 0.85);
         }
@@ -382,7 +400,7 @@ void main() {
     // --------------------------------------------------------------------------
     vec3 rtIrrad = vec3(0.0);
     if (!isHand) {
-        rtIrrad = max(texture(colortex10, texcoord).rgb, vec3(0.0));
+        rtIrrad = max(texture(colortex11, texcoord).rgb, vec3(0.0));
         if (any(isnan(rtIrrad)) || any(isinf(rtIrrad))) rtIrrad = vec3(0.0);
     } else {
         rtIrrad = ((frameCounter & 1) == 0)
@@ -472,7 +490,7 @@ void main() {
     totalRadiance *= (1.0 - darknessFactor * 0.75);
 
     vec3 updatedViewN = worldDirToView(worldSurfN, gbufferModelView);
-    outHDRColor       = vec4(max(totalRadiance, vec3(0.0)), 1.0);
+    outHDRColor       = vec4(max(totalRadiance, vec3(0.0)), shadowMask);
     outUpdatedNormals = vec4(encodeNormal(updatedViewN), normData.zw);
     outUpdatedPBR     = vec4(mat.smoothness, mat.f0, pbrRaw.b, mat.emission);
     outAlbedoAO       = vec4(max(mat.albedo, vec3(0.0)), combinedAO);

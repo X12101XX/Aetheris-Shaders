@@ -4,7 +4,7 @@
 //   - Stream A: Stratified Cosine-Weighted Hemisphere DDA (RT_SAMPLES)
 //   - Stream B: Unbiased RIS NEE on 32^3 Macro-Emitter SSBO (RT_NEE_SAMPLES)
 //   - Stream C: Shadowed True-Colored Dynamic Handheld Light
-// Outputs demodulated irradiance to colortex10 and sky RT visibility to colortex6!
+// Outputs demodulated irradiance to colortex11 and sky RT visibility to colortex6!
 // ==============================================================================
 
 #define VOXEL_USE_MACRO_SSBO

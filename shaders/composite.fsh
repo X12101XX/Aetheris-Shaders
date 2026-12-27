@@ -1,5 +1,5 @@
 #version 430 compatibility
-/* RENDERTARGETS: 0 */
+/* RENDERTARGETS: 0,8 */
 /*
 const int colortex0Format  = RGBA16F;
 const int colortex1Format  = RGBA16F;
@@ -9,16 +9,18 @@ const int colortex4Format  = RGBA16F;
 const int colortex5Format  = RGBA16F;
 const int colortex6Format  = RGBA16F;
 const int colortex7Format  = RGBA16F;
-const int colortex8Format  = RGBA16F;
+const int colortex8Format  = RG16F;
 const int colortex9Format  = RGBA16F;
 const int colortex10Format = RGBA16F;
 const int colortex11Format = RGBA16F;
+const int colortex12Format = RGBA16F;
 const int shadowcolor0Format = RGBA8;
 const int shadowcolor1Format = RGBA16F;
 */
 const bool colortex4Clear = false;
 const bool colortex8Clear = false;
 const bool colortex9Clear = false;
+const bool colortex10Clear = false;
 
 #define DIMENSION_OVERWORLD
 #include "/program/composite_fsh.glsl"

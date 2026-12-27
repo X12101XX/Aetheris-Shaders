@@ -1,4 +1,4 @@
 #version 430 compatibility
-/* RENDERTARGETS: 8,9,11 */
+/* RENDERTARGETS: 9,10,12 */
 #define DIMENSION_OVERWORLD
 #include "/program/deferred2_fsh.glsl"

@@ -1,11 +1,11 @@
 // ==============================================================================
 // Aetheris Shaders — Deferred Pass 2 FSH
 // SVGF Temporal Reprojection & Variance Estimation
-// Reprojects raw RT irradiance (colortex10) against history (colortex8/9)
+// Reprojects raw RT irradiance (colortex11) against history (colortex9/10)
 // Outputs:
-//   colortex8  : updated temporal irradiance RGB + historyLen A
-//   colortex9  : depth R + encoded worldGeoN GB + luminance variance A
-//   colortex11 : accumulated irradiance RGB + variance A (feeds À-Trous Passes)
+//   colortex9  : updated temporal irradiance RGB + historyLen A
+//   colortex10 : depth R + encoded worldGeoN GB + luminance variance A
+//   colortex12 : accumulated irradiance RGB + variance A (feeds À-Trous Passes)
 // ==============================================================================
 
 #include "/lib/settings.glsl"
@@ -14,9 +14,9 @@
 
 uniform sampler2D depthtex0;
 uniform sampler2D colortex1;  // Current encoded view normals (geoN in .zw)
-uniform sampler2D colortex8;  // Previous temporal irradiance RGB + historyLen A
-uniform sampler2D colortex9;  // Previous depth R + encoded worldGeoN GB + variance A
-uniform sampler2D colortex10; // Current raw RT irradiance RGB + skyRTVis A
+uniform sampler2D colortex9;  // Previous temporal irradiance RGB + historyLen A
+uniform sampler2D colortex10; // Previous depth R + encoded worldGeoN GB + variance A
+uniform sampler2D colortex11; // Current raw RT irradiance RGB + skyRTVis A
 
 uniform mat4 gbufferProjectionInverse;
 uniform mat4 gbufferModelViewInverse;
@@ -38,7 +38,7 @@ layout(location = 2) out vec4 outAtrousIn;
 
 void main() {
     float depth = texture(depthtex0, texcoord).r;
-    vec3 currIrrad = max(texture(colortex10, texcoord).rgb, vec3(0.0));
+    vec3 currIrrad = max(texture(colortex11, texcoord).rgb, vec3(0.0));
     if (any(isnan(currIrrad)) || any(isinf(currIrrad))) currIrrad = vec3(0.0);
 
     if (depth >= 0.9999 || isHandDepth(depth)) {
@@ -65,7 +65,7 @@ void main() {
             vec2 offUV = clamp(texcoord + vec2(float(dx), float(dy)) * texel, vec2(0.001), vec2(0.999));
             float sd = texture(depthtex0, offUV).r;
             if (sd >= 0.9998 || isHandDepth(sd)) continue;
-            vec3 s = max(texture(colortex10, offUV).rgb, vec3(0.0));
+            vec3 s = max(texture(colortex11, offUV).rgb, vec3(0.0));
             if (any(isnan(s)) || any(isinf(s))) continue;
             m1 += s;
             m2 += s * s;
@@ -93,7 +93,7 @@ void main() {
     float prevVar = spatialVar;
 
     if (prevClip.w > 0.0 && prevUV.x > 0.002 && prevUV.x < 0.998 && prevUV.y > 0.002 && prevUV.y < 0.998) {
-        vec4 prevMeta = texture(colortex9, prevUV);
+        vec4 prevMeta = texture(colortex10, prevUV);
         float prevDepth = prevMeta.r;
         if (prevDepth > 0.0 && prevDepth < 0.9998 && !isHandDepth(prevDepth)) {
             vec3 prevSurfView = screenToView(vec3(prevUV, prevDepth), gbufferPreviousProjectionInverse);
@@ -105,7 +105,7 @@ void main() {
             float nDot = dot(worldGeoN, prevGeoN);
 
             if (posErr < posTol && nDot > 0.85) {
-                vec4 hSample = texture(colortex8, prevUV);
+                vec4 hSample = texture(colortex9, prevUV);
                 prevIrrad = max(hSample.rgb, vec3(0.0));
                 if (!any(isnan(prevIrrad)) && !any(isinf(prevIrrad))) {
                     prevHistLen = clamp(hSample.a, 0.0, 16.0);

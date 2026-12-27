@@ -89,7 +89,9 @@ void main() {
     float distSq = dot(vCenterFeet.xz, vCenterFeet.xz);
     if (distSq < shadowDistance * shadowDistance * 0.80 && atm.lightDir.y > 0.04) {
         float df = 1.0;
-        vec3 sc = feetToShadowScreen(vCenterFeet + vec3(0.0, 0.85, 0.0), shadowModelView, shadowProjection, df);
+        mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                           float(shadowMapResolution));
+        vec3 sc = feetToShadowScreen(vCenterFeet + vec3(0.0, 0.85, 0.0), shadowView, shadowProjection, df);
         if (sc.x > 0.004 && sc.x < 0.996 && sc.y > 0.004 && sc.y < 0.996 && sc.z > 0.001 && sc.z < 0.999) {
             float sd = textureLod(shadowtex1, sc.xy, 0.0).r;
             if (sc.z <= sd + 0.0025) {

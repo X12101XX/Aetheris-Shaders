@@ -91,17 +91,22 @@ void main() {
     float trimmedLuma = exp2(clamp(trimmedLogL, LOG_LUMA_MIN, LOG_LUMA_MAX));
     avgLogLuma = trimmedLogL;
 
-    // 2. Gentle Krawczyk-inspired key value (keeps dark caves & Nether moody, not washed grey!)
+    // 2. Calibrated key value (keeps daytime clouds radiant & sky vivid; caves & Nether moody!)
 #ifdef DIMENSION_NETHER
-    float keyBase = 0.19;
-    float minExp  = 0.26;
-    float maxExp  = 1.95;
+    float keyBase   = 0.24;
+    float minExp    = 0.32;
+    float maxExp    = 1.85;
+    float overKnee  = 2.20;
+    float guardRef  = 1.85;
+    float scotopicShift = mix(0.72, 1.05, smoothstep(-5.5, 0.5, trimmedLogL));
 #else
-    float keyBase = 0.21;
-    float minExp  = 0.38;
-    float maxExp  = 2.35;
+    float keyBase   = 0.50;
+    float minExp    = 0.78;
+    float maxExp    = 2.05;
+    float overKnee  = 3.40;
+    float guardRef  = 2.60;
+    float scotopicShift = mix(0.68, 1.08, smoothstep(-5.5, 0.5, trimmedLogL));
 #endif
-    float scotopicShift = mix(0.76, 1.06, smoothstep(-5.5, 0.5, trimmedLogL));
     float keyVal = keyBase * scotopicShift;
     float baseTargetExp = clamp(keyVal / max(trimmedLuma, 0.002), minExp, maxExp);
 
@@ -109,7 +114,7 @@ void main() {
     float overW = 0.0;
     for (int i = 0; i < AE_HIST_BINS; i++) {
         float binLuma = exp2(histBinToLogLuma(i));
-        if (binLuma * baseTargetExp > 1.85) {
+        if (binLuma * baseTargetExp > overKnee) {
             overW += float(sBins[i]);
         }
     }
@@ -120,7 +125,7 @@ void main() {
     float thresh = float(AUTO_EXP_OVEREXPOSE_AREA);
     float guardBlend = smoothstep(thresh, thresh + 0.22, overFrac);
     float p82Luma = exp2(clamp(percentileLogLuma(totalW, 0.82), LOG_LUMA_MIN, LOG_LUMA_MAX));
-    float guardExp = clamp(1.65 / max(p82Luma, 0.01), minExp, maxExp);
+    float guardExp = clamp(guardRef / max(p82Luma, 0.01), minExp, maxExp);
 
     float finalTarget = clamp(mix(baseTargetExp, min(baseTargetExp, guardExp), guardBlend), minExp, maxExp);
     targetExposure = finalTarget;

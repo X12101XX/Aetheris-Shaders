@@ -5,6 +5,7 @@
 
 #include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
+#include "/lib/water/waves.glsl"
 #include "/lib/lighting/voxel.glsl"
 
 in vec4 mc_Entity;
@@ -50,7 +51,7 @@ void main() {
     vec3 feetPos = (gbufferModelViewInverse * viewPos).xyz;
 
     // Voxelize translucent water, stained glass, ice & glowing Nether Portals
-    if ((gl_VertexID & 3) == 0) {
+    if ((gl_VertexID & 3) == 0 && dot(at_midBlock.xyz, at_midBlock.xyz) > 0.25) {
         ivec3 vc;
         bool valid;
         vec4 albOcc, emitRad;
@@ -70,10 +71,9 @@ void main() {
 
 #ifdef WATER_WAVES
     if (matId == MAT_WATER && gl_Normal.y > 0.5) {
-        vec3 wp = mod(feetPos + cameraPosition, 40.0 * TAU);
-        float wt = mod(frameTimeCounter, 3600.0);
-        float swell = sin(wp.x * 0.75 + wt * 1.8) * 0.032
-                    + cos(wp.z * 0.85 - wt * 1.55) * 0.026;
+        vec2 p = mod(cameraPosition.xz, WATER_PERIOD) + feetPos.xz;
+        float fade = swellWeight(length(feetPos));
+        float swell = fade > 0.0 ? waterSwell(p, frameTimeCounter).x * fade : 0.0;
         feetPos.y += (swell - 0.045) * WATER_WAVE_HEIGHT;
         viewPos = gbufferModelView * vec4(feetPos, 1.0);
     }
