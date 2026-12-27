@@ -6,6 +6,7 @@
 #include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
 #include "/lib/lighting/voxel.glsl"
+#include "/lib/lighting/labpbr.glsl"
 
 uniform mat4 gbufferModelViewInverse;
 uniform vec3 cameraPosition;
@@ -13,6 +14,10 @@ uniform float viewWidth;
 uniform float viewHeight;
 uniform int frameCounter;
 uniform int blockEntityId;
+#ifdef LABPBR_SUPPORT
+uniform sampler2D gtexture;
+in vec2 mc_midTexCoord;
+#endif
 
 layout(rgba8) writeonly uniform image3D voxelAlbedoImg;
 layout(rgba16f) writeonly uniform image3D voxelEmitImg;
@@ -42,6 +47,12 @@ void main() {
         if (inVoxelBounds(vc)) {
             vec4 albOcc, emitRad;
             classifyVoxelBlock(blockEntityId, 15.0, vec3(0.85), vec3(0.85), albOcc, emitRad);
+#ifdef LABPBR_SUPPORT
+            if (blockEntityId == 10010) {
+                vec3 albedo = srgbToLinear(textureLod(gtexture, mc_midTexCoord, 0.0).rgb);
+                applyLabVoxelEmission(blockEntityId, mc_midTexCoord, albedo, emitRad);
+            }
+#endif
             imageStore(voxelAlbedoImg, vc, albOcc);
             if (emitRad.a > 0.001) {
                 imageStore(voxelEmitImg, vc, emitRad);

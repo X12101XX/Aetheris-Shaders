@@ -23,6 +23,12 @@ uniform vec3 fogColor;
 uniform float rainStrength;
 uniform float thunderStrength;
 uniform int frameCounter;
+#ifdef HANDHELD_LIGHT
+uniform int heldItemId;
+uniform int heldItemId2;
+uniform int heldBlockLightValue;
+uniform int heldBlockLightValue2;
+#endif
 
 in vec2 texcoord;
 in vec2 lmcoord;
@@ -56,6 +62,10 @@ void main() {
     vec3 voxelProbe = ((frameCounter & 1) == 0)
         ? sampleVoxelColoredProbe(voxelEmitTex, voxelIrradATex, vec3(0.0), cameraPosition)
         : sampleVoxelColoredProbe(voxelEmitTex, voxelIrradBTex, vec3(0.0), cameraPosition);
+#ifdef HANDHELD_LIGHT
+    voxelProbe += heldLightColor(heldItemId, heldBlockLightValue, heldItemId2, heldBlockLightValue2)
+                * (float(max(heldBlockLightValue, heldBlockLightValue2)) / 15.0 * 0.55 * INV_PI);
+#endif
 
 #ifdef DIMENSION_NETHER
     float ndKey = saturate(dot(worldN, atm.lightDir) * 0.65 + 0.35);

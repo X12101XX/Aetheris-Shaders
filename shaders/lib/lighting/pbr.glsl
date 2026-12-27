@@ -15,6 +15,7 @@ struct MaterialPBR {
     float metallic;    // [0, 1]
     float sss;         // Subsurface scattering strength [0, 1]
     float porosity;    // Wet darkening porosity [0, 1]
+    bool  authored;    // Material has a LabPBR specular map
     float emission;    // Emissive radiance factor [0, 1+]
 };
 
@@ -37,12 +38,15 @@ vec3 computeF0(MaterialPBR mat) {
     if (mat.f0 >= (229.5 / 255.0)) {
         return getMetalF0(mat.f0, mat.albedo);
     }
+    if (mat.authored) return vec3(mat.f0);
     return mix(vec3(max(mat.f0, 0.02)), mat.albedo, mat.metallic);
 }
 
 // Decode packed colortex3 (LabPBR-compatible layout) into MaterialPBR
 MaterialPBR unpackMaterial(vec3 albedoLinear, vec4 pbrData, int matId) {
     MaterialPBR m;
+    m.authored = pbrData.b < 0.0;
+    if (m.authored) pbrData.b = -pbrData.b - 1.0;
     m.albedo     = albedoLinear;
     m.smoothness = saturate(pbrData.r);
     m.roughness  = clamp(sq(1.0 - m.smoothness), 0.025, 1.0);
@@ -51,6 +55,11 @@ MaterialPBR unpackMaterial(vec3 albedoLinear, vec4 pbrData, int matId) {
     m.porosity   = pbrData.b < (64.5 / 255.0) ? (pbrData.b * (255.0 / 64.0)) : 0.0;
     m.sss        = pbrData.b >= (64.5 / 255.0) ? ((pbrData.b - 64.0 / 255.0) * (255.0 / 191.0)) : 0.0;
     m.emission   = max(pbrData.a, 0.0);
+
+    if (m.authored) {
+        m.sss = saturate((pbrData.b * 255.0 - 65.0) / 190.0);
+        return m;
+    }
 
     // Ensure key material IDs always carry guaranteed SSS even without LabPBR
     if (matId == MAT_LEAVES)  m.sss = max(m.sss, 0.82);

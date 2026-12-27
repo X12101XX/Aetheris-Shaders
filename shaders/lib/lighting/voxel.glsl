@@ -20,6 +20,7 @@ struct MacroEmitterCell {
 
 layout(std430, binding = 1) buffer MacroEmitterBuffer {
     MacroEmitterCell macroCells[32768];
+    uvec4 nearbyEmitters[32768];
 };
 
 int macroCellIndex(ivec3 mc) {
@@ -123,8 +124,9 @@ void classifyVoxelBlock(
     outAlbedoOcc = vec4(safeAlb, 0.85);
     outEmitRad   = vec4(0.0);
 
-    // Non-occluding foliage & flowers
-    if (blockId == 10002 || blockId == 10003) {
+    // Shade the visible cutout texels in the G-buffer, but never turn an
+    // entire web, ladder or grille into an opaque cube in the light volume.
+    if (blockId == 10002 || blockId == 10003 || blockId == 10030 || blockId == 10031) {
         outAlbedoOcc = vec4(safeAlb, 0.0);
         return;
     }
@@ -136,6 +138,11 @@ void classifyVoxelBlock(
     // Tree Leaves (partially attenuates rays)
     if (blockId == 10004) {
         outAlbedoOcc = vec4(safeAlb, 0.52);
+        return;
+    }
+    // A clear pane's tile centre may be transparent black.
+    if (blockId == 10032) {
+        outAlbedoOcc = vec4(0.96, 0.98, 1.0, 0.26);
         return;
     }
     // Stained Glass (transmits colored rays!)
@@ -191,8 +198,15 @@ void classifyVoxelBlock(
         outEmitRad   = vec4(vec3(0.52, 0.94, 1.00) * ((isFull ? 12.0 : 12.2) * emMul), isFull ? 1.00 : 0.48);
         return;
     }
+    if (blockId == 10029) {
+        // Every copper torch/lantern face must write the same colour and radius.
+        vec3 copper = vec3(0.24, 1.00, 0.50);
+        outAlbedoOcc = vec4(copper, 0.45);
+        outEmitRad = vec4(copper * (12.8 * emMul), 0.42);
+        return;
+    }
     if (blockId == 10024) {
-        // Verdant Froglight / Copper Torch / Copper Lantern / Glow Lichen
+        // Verdant Froglight / Glow Lichen
         vec3 col = mix(vec3(0.24, 1.00, 0.50), hotHue, 0.35);
         bool isFull = (blockLightAttr >= 14.0 && maxOf(safeAlb) > 0.25);
         outAlbedoOcc = vec4(clamp(col, vec3(0.0), vec3(1.0)), isFull ? 1.00 : 0.45);
@@ -324,19 +338,45 @@ void packVoxelVertexData(
     outEmit   = vec4(0.0);
     if (!outValid) return;
 
-    vec4 midTex = textureLod(gtex, clamp(midUV, vec2(0.0005), vec2(0.9995)), 0.0);
-    vec3 albLin = srgbToLinear(max(midTex.rgb * vertTint, vec3(0.0)));
-    vec3 hotLin = sampleHotSubTileLin(gtex, midUV, halfSize, vertTint);
     float blockLightAttr = max(midBlock.w, 0.0);
     if (blockLightAttr > 15.5) blockLightAttr *= (1.0 / 16.0);
 
+    // Non-occluding cutouts and fixed-colour lights need no atlas taps.
+    if (blockId == 10001 || blockId == 10002 || blockId == 10003 || blockId == 10008
+        || (blockId >= 10016 && blockId <= 10019) || (blockId >= 10021 && blockId <= 10023)
+        || (blockId >= 10029 && blockId <= 10032)) {
+        classifyVoxelBlock(blockId, blockLightAttr, vec3(0.0), vec3(0.0), outAlbOcc, outEmit);
+        return;
+    }
+
+    vec4 midTex = textureLod(gtex, clamp(midUV, vec2(0.0005), vec2(0.9995)), 0.0);
+    vec3 albLin = srgbToLinear(max(midTex.rgb * vertTint, vec3(0.0)));
+    bool needHue = blockId == 10009 || blockId == 10010 || blockId == 10020
+                || (blockId >= 10024 && blockId <= 10028) || blockLightAttr >= 2.0;
+    vec3 hotLin = needHue ? sampleHotSubTileLin(gtex, midUV, halfSize, vertTint) : albLin;
     classifyVoxelBlock(blockId, blockLightAttr, albLin, hotLin, outAlbOcc, outEmit);
+}
+
+// Advance one axis with the same Z/Y/X tie order for every voxel ray.
+// Selecting a mask keeps neighbouring pixels on the same loop path.
+float stepVoxel(inout ivec3 vc, inout vec3 tMax, ivec3 stepDir, vec3 invDir) {
+    float t = min(tMax.x, min(tMax.y, tMax.z));
+    bool z = tMax.z == t;
+    bool y = !z && tMax.y == t;
+    ivec3 axis = ivec3(!y && !z, y, z);
+    vc += axis * stepDir;
+    tMax += vec3(axis) * invDir;
+    return t;
 }
 
 // ------------------------------------------------------------------------------
 // Exact 3D Amanatides-Woo DDA Shadow Ray
 // Returns colored RGB transmittance (vec3(0) if blocked by solid opaque voxel)
 // ------------------------------------------------------------------------------
+vec3 glassTransmission(vec3 tint) {
+    return mix(vec3(1.0), clamp(tint * 1.45, vec3(0.04), vec3(0.98)), 0.80);
+}
+
 vec3 traceVoxelShadowRay(
     sampler3D voxelAlbedoTex,
     vec3 originV,
@@ -370,13 +410,7 @@ vec3 traceVoxelShadowRay(
     const int MAX_SHADOW_STEPS = 72;
 
     for (int i = 0; i < MAX_SHADOW_STEPS; i++) {
-        if (tMax.x < tMax.y) {
-            if (tMax.x < tMax.z) { t = tMax.x; vc.x += stepDir.x; tMax.x += invDir.x; }
-            else                 { t = tMax.z; vc.z += stepDir.z; tMax.z += invDir.z; }
-        } else {
-            if (tMax.y < tMax.z) { t = tMax.y; vc.y += stepDir.y; tMax.y += invDir.y; }
-            else                 { t = tMax.z; vc.z += stepDir.z; tMax.z += invDir.z; }
-        }
+        t = stepVoxel(vc, tMax, stepDir, invDir);
 
         if (t >= maxDist || !inVoxelBounds(vc)) break;
         if (vc == targetVC) return trans;
@@ -387,7 +421,7 @@ vec3 traceVoxelShadowRay(
             return vec3(0.0);
         } else if (occ >= 0.20 && occ < 0.42) {
             // Stained glass / ice / slime colored transmission
-            trans *= mix(vec3(1.0), clamp(vox.rgb * 1.45, vec3(0.04), vec3(0.98)), 0.80);
+            trans *= glassTransmission(vox.rgb);
             if (maxOf(trans) < 0.02) return vec3(0.0);
         } else if (occ > 0.10 && occ < 0.20) {
             // Water subtle cyan absorption
@@ -399,6 +433,50 @@ vec3 traceVoxelShadowRay(
         }
     }
     return trans;
+}
+
+float emitterRadius(float fill) {
+    return clamp(fill * 0.90, 0.32, 0.43);
+}
+
+// Shared by opaque receivers and the translucent composite. Work in the same
+// camera-relative space and trace only once even with two emissive items.
+vec3 heldLightColor(int id1, int val1, int id2, int val2) {
+    val1 = max(val1, 0);
+    val2 = max(val2, 0);
+    float total = float(val1 + val2);
+    if (total <= 0.0) return vec3(0.0);
+    return (getHeldItemLightColor(id1) * float(val1)
+          + getHeldItemLightColor(id2) * float(val2)) / total;
+}
+
+vec3 evaluateHeldLight(sampler3D albedoTex, vec3 origin, vec3 feet, vec3 normal,
+                       vec3 camera, int id1, int val1, int id2, int val2) {
+    float level = min(float(max(val1, val2)) + 0.25 * float(max(min(val1, val2), 0)), 15.0);
+    if (level < 0.5) return vec3(0.0);
+    vec3 source = vec3(0.0, -0.15, 0.0);
+    vec3 delta = source - feet;
+    float d2 = dot(delta, delta);
+    float radius = level * 1.15;
+    if (d2 >= radius * radius || d2 < 0.0025) return vec3(0.0);
+    float dist = sqrt(d2);
+    float cosine = saturate(dot(normal, delta / dist) * 0.82 + 0.18);
+    if (cosine <= 0.0) return vec3(0.0);
+    vec3 target = feetToVoxelPos(source, camera);
+    vec3 visibility = traceVoxelShadowRay(albedoTex, origin, target, ivec3(floor(target)));
+    // The surface bias can place the ray inside the pane against the wall.
+    // DDA starts at the next boundary, so account for that first cell here.
+    ivec3 cell = ivec3(floor(origin));
+    if (cell != ivec3(floor(target))) {
+        vec4 medium = texelFetch(albedoTex, cell, 0);
+        if (medium.a >= 0.20 && medium.a < 0.42)
+            visibility *= glassTransmission(medium.rgb);
+        else if (medium.a > 0.10 && medium.a < 0.20)
+            visibility *= vec3(0.88, 0.95, 0.99);
+    }
+    float falloff = sq(saturate(1.0 - d2 / sq(radius))) / (1.0 + d2 * 0.32);
+    return heldLightColor(id1, val1, id2, val2) * visibility
+         * (level / 15.0 * cosine * falloff * 5.5 * float(EMISSIVE_INTENSITY) * float(RT_COLORED_LIGHT_STRENGTH));
 }
 
 // Unified analytical ray-sphere hit test for partial emitters (torches, lanterns, candles, buds)
@@ -424,6 +502,42 @@ bool rayHitsEmitterSphere(vec3 originV, vec3 dir, vec3 center, float rad, out fl
     return true;
 }
 
+// Integrate nearby emitters on the receiver's side of a floor or wall.
+// Fade to hemisphere sampling before the edge of the 3x3 neighbourhood.
+float localEmitterWeight(vec3 delta) {
+    return 1.0 - smoothstep(1.05, 1.5, maxOf(abs(delta)));
+}
+
+vec3 localEmitterLight(sampler3D albedoTex, sampler3D emitTex, vec3 origin, vec3 normal, ivec3 axis) {
+    ivec3 base = ivec3(floor(origin));
+    vec3 light = vec3(0.0);
+    for (int i = 0; i < 9; ++i) {
+        ivec3 cell = base + (i % 3 - 1) * axis.yzx + (i / 3 - 1) * axis.zxy;
+        if (!inVoxelBounds(cell)) continue;
+        vec4 em = texelFetch(emitTex, cell, 0);
+        if (em.a <= 0.01 || texelFetch(albedoTex, cell, 0).a >= 0.72) continue;
+        vec3 center = vec3(cell) + 0.5;
+        vec3 delta = center - origin;
+        float radius = emitterRadius(em.a);
+        float d2 = dot(delta, delta);
+        // Finite source: round off the hotspot and keep a soft shoulder on
+        // grazing walls instead of jumping to full flux inside the emitter.
+        float cosTheta = dot(normal, delta) * inversesqrt(max(d2, 1e-6));
+        float facing = 0.78 * saturate(cosTheta) + 0.22 * smoothstep(-0.12, 0.24, cosTheta);
+        facing = mix(1.0, facing, smoothstep(0.0, sq(radius), d2));
+        float coverage = facing * sq(radius) / (d2 + 0.85 * sq(radius));
+        float weight = localEmitterWeight(delta) * coverage;
+        if (weight <= 0.0) continue;
+        // Only diagonally adjacent cells can have intervening geometry.
+        ivec3 offset = abs(cell - base);
+        vec3 visibility = vec3(1.0);
+        if (offset.x + offset.y + offset.z > 1)
+            visibility = traceVoxelShadowRay(albedoTex, origin, center, cell);
+        light += em.rgb * visibility * weight;
+    }
+    return light;
+}
+
 // ------------------------------------------------------------------------------
 // Exact 3D Amanatides-Woo DDA Hemisphere Path-Trace Ray
 // Collects near direct emitters (wNear), multi-bounce GI, and sky transmittance
@@ -436,6 +550,7 @@ vec3 traceVoxelHemisphereRay(
     vec3 dir,
     int maxSteps,
     bool useBounceCache,
+    ivec3 localAxis,
     out bool hitSky,
     out vec3 skyTrans
 ) {
@@ -443,23 +558,7 @@ vec3 traceVoxelHemisphereRay(
     skyTrans = vec3(1.0);
 
     ivec3 vc = ivec3(floor(originV));
-    // Test starting voxel before stepping so the 1x1 block directly beneath a torch
-    // (whose biased origin lies inside the torch voxel) smoothly sees the torch above it.
-    if (inVoxelBounds(vc)) {
-        vec4 startEm = texelFetch(voxelEmitTex, vc, 0);
-        if (startEm.a > 0.01) {
-            float startOcc = texelFetch(voxelAlbedoTex, vc, 0).a;
-            if (startOcc >= 0.72) {
-                return startEm.rgb;
-            }
-            float rad = clamp(startEm.a * 0.90, 0.32, 0.43);
-            float tHit;
-            if (rayHitsEmitterSphere(originV, dir, vec3(vc) + 0.5, rad, tHit)) {
-                float wNear = 1.0 - smoothstep(3.0, 5.0, tHit);
-                return startEm.rgb * wNear;
-            }
-        }
-    }
+    // Starting-cell emission is evaluated once by the caller.
 
     ivec3 stepDir = ivec3(
         dir.x >= 0.0 ? 1 : -1,
@@ -482,13 +581,7 @@ vec3 traceVoxelHemisphereRay(
     float t = 0.0;
 
     for (int i = 0; i < maxSteps; i++) {
-        if (tMax.x < tMax.y) {
-            if (tMax.x < tMax.z) { t = tMax.x; vc.x += stepDir.x; tMax.x += invDir.x; }
-            else                 { t = tMax.z; vc.z += stepDir.z; tMax.z += invDir.z; }
-        } else {
-            if (tMax.y < tMax.z) { t = tMax.y; vc.y += stepDir.y; tMax.y += invDir.y; }
-            else                 { t = tMax.z; vc.z += stepDir.z; tMax.z += invDir.z; }
-        }
+        t = stepVoxel(vc, tMax, stepDir, invDir);
 
         if (!inVoxelBounds(vc)) {
             hitSky = true;
@@ -498,6 +591,7 @@ vec3 traceVoxelHemisphereRay(
 
         vec4 vox = texelFetch(voxelAlbedoTex, vc, 0);
         float occ = vox.a;
+        if (occ <= 0.0) continue;
         vec4 em = texelFetch(voxelEmitTex, vc, 0);
 
         // Direct emitter hit paired cleanly with far-field RIS NEE (wNear + wFar == 1.0)
@@ -507,11 +601,14 @@ vec3 traceVoxelHemisphereRay(
                 radiance += em.rgb * throughput * wNear;
                 return radiance;
             } else {
-                float rad = clamp(em.a * 0.90, 0.32, 0.43);
+                float rad = emitterRadius(em.a);
                 float tHit;
                 if (rayHitsEmitterSphere(originV, dir, vec3(vc) + 0.5, rad, tHit)) {
                     float wNear = 1.0 - smoothstep(3.0, 5.0, tHit);
-                    radiance += em.rgb * throughput * wNear;
+                    vec3 delta = vec3(vc) + 0.5 - originV;
+                    bool sameLayer = dot(vec3(localAxis), vec3(vc) - floor(originV)) == 0.0;
+                    float local = sameLayer ? localEmitterWeight(delta) : 0.0;
+                    radiance += em.rgb * throughput * (wNear * (1.0 - local));
                     return radiance;
                 }
             }
@@ -525,7 +622,7 @@ vec3 traceVoxelHemisphereRay(
             }
             return radiance;
         } else if (occ >= 0.20 && occ < 0.42) {
-            throughput *= mix(vec3(1.0), clamp(vox.rgb * 1.45, vec3(0.04), vec3(0.98)), 0.80);
+            throughput *= glassTransmission(vox.rgb);
             if (maxOf(throughput) < 0.02) return radiance;
         } else if (occ > 0.10 && occ < 0.20) {
             throughput *= vec3(0.88, 0.95, 0.99);
@@ -572,30 +669,25 @@ vec4 traceVoxelReflectionRay(
     );
 
     vec3 throughput = vec3(1.0);
-    float t = 0.0;
-
     for (int i = 0; i < maxSteps; i++) {
-        if (tMax.x < tMax.y) {
-            if (tMax.x < tMax.z) { t = tMax.x; vc.x += stepDir.x; tMax.x += invDir.x; }
-            else                 { t = tMax.z; vc.z += stepDir.z; tMax.z += invDir.z; }
-        } else {
-            if (tMax.y < tMax.z) { t = tMax.y; vc.y += stepDir.y; tMax.y += invDir.y; }
-            else                 { t = tMax.z; vc.z += stepDir.z; tMax.z += invDir.z; }
-        }
+        stepVoxel(vc, tMax, stepDir, invDir);
 
         if (!inVoxelBounds(vc)) return vec4(0.0);
 
-        vec4 em = texelFetch(voxelEmitTex, vc, 0);
-        if (em.a > 0.01) {
-            float conf = smoothstep(float(maxSteps), float(maxSteps) * 0.55, float(i));
-            return vec4(clamp(em.rgb * throughput, vec3(0.0), vec3(24.0)), conf);
-        }
-
         vec4 vox = texelFetch(voxelAlbedoTex, vc, 0);
         float occ = vox.a;
+        if (occ <= 0.0) continue;
+        vec4 em = texelFetch(voxelEmitTex, vc, 0);
+        float conf = 1.0 - smoothstep(float(maxSteps) * 0.55, float(maxSteps), float(i));
+        if (em.a > 0.01) {
+            // Specular rays must miss the empty corners of a torch voxel.
+            float tHit;
+            if (occ >= 0.72 || rayHitsEmitterSphere(originV, dir, vec3(vc) + 0.5, emitterRadius(em.a), tHit))
+                return vec4(clamp(em.rgb * throughput, vec3(0.0), vec3(24.0)), conf);
+        }
+
         if (occ >= 0.72) {
             vec3 rad = max(texelFetch(voxelIrradTex, vc, 0).rgb, vec3(0.0)) * 1.15;
-            float conf = smoothstep(float(maxSteps), float(maxSteps) * 0.55, float(i));
             return vec4(clamp(rad * throughput, vec3(0.0), vec3(18.0)), conf);
         } else if (occ >= 0.20 && occ < 0.42) {
             throughput *= mix(vec3(1.0), clamp(vox.rgb * 1.35, vec3(0.08), vec3(0.95)), 0.65);
@@ -670,6 +762,7 @@ vec3 evaluateVoxelColoredLighting(
     vec3 camPos,
     vec3 worldSurfN,
     vec3 worldGeoN,
+    bool isLeaf,
     float skyLightHint,
     vec3 skyZenith,
     vec3 skyHorizon,
@@ -679,9 +772,11 @@ vec3 evaluateVoxelColoredLighting(
     int heldVal2,
     vec2 pixelCoord,
     int frameCounter,
-    out float outSkyRTVis
+    out float outSkyRTVis,
+    out vec3 outLocalLight
 ) {
     outSkyRTVis = 0.0;
+    outLocalLight = vec3(0.0);
     vec3 vPos = feetToVoxelPos(feetPos, camPos);
     vec3 originV = vPos + worldGeoN * 0.06;
     if (!inVoxelBounds(ivec3(floor(originV)))) {
@@ -698,9 +793,11 @@ vec3 evaluateVoxelColoredLighting(
         }
     }
 
-    // R2 low-discrepancy sequence shifted by per-pixel temporal IGN
-    float seedA = ignTemporal(pixelCoord, frameCounter);
-    float seedB = ignTemporal(pixelCoord + vec2(43.0, 29.0), frameCounter + 17);
+    // Independent pixel rotations avoid the diagonal bands from two translated
+    // copies of IGN. Advance both dimensions even when TAA is disabled.
+    vec2 rotation = fract(hash22(pixelCoord) + float(frameCounter & 255) * vec2(0.75487767, 0.56984029));
+    float seedA = rotation.x;
+    float seedB = rotation.y;
 
     // --------------------------------------------------------------------------
     // Stream A: Stratified Cosine-Weighted Hemisphere DDA
@@ -710,15 +807,29 @@ vec3 evaluateVoxelColoredLighting(
 #else
     const bool useBounceCache = false;
 #endif
-    const int HEMI_SAMPLES = RT_SAMPLES;
-    const int MAX_STEPS    = RT_MAX_STEPS;
+    // Coarse foliage and distant receivers share a smaller indirect budget.
+    int hemiSamples = (isLeaf || dot(feetPos, feetPos) > 400.0) ? RT_SAMPLES / 2 : RT_SAMPLES;
+    const int MAX_STEPS = RT_MAX_STEPS;
+    startVC = ivec3(floor(originV));
+    ivec3 centerMC = startVC / 4;
+    uvec4 nearby = nearbyEmitters[macroCellIndex(centerMC)];
+    bool hasNearby = any(notEqual(nearby, uvec4(0u)));
+    vec4 startEm = hasNearby ? texelFetch(voxelEmitTex, startVC, 0) : vec4(0.0);
+    bool solidEmitter = startEm.a > 0.01 && texelFetch(voxelAlbedoTex, startVC, 0).a >= 0.72;
+    vec3 n = abs(worldGeoN);
+    ivec3 axis = n.y >= max(n.x, n.z) ? ivec3(0, 1, 0)
+               : n.x >= n.z ? ivec3(1, 0, 0) : ivec3(0, 0, 1);
+    vec3 nearLight = vec3(0.0);
+    if (hasNearby) {
+        nearLight = solidEmitter ? startEm.rgb : localEmitterLight(voxelAlbedoTex, voxelEmitTex, originV, worldSurfN, axis);
+    }
 
     vec3 hemiAccum = vec3(0.0);
     vec3 skyAccum  = vec3(0.0);
     float skyVisAccum = 0.0;
 
-    for (int s = 0; s < HEMI_SAMPLES; s++) {
-        float u1 = fract(seedA + (float(s) + 0.5) / float(HEMI_SAMPLES));
+    for (int s = 0; s < hemiSamples && !solidEmitter; s++) {
+        float u1 = fract(seedA + (float(s) + 0.5) / float(hemiSamples));
         float u2 = fract(seedB + float(s) * 0.61803398875);
         vec3 rayDir = sampleCosineHemisphere(vec2(u1, u2), worldSurfN);
         // Guard against bump normal dipping ray below geometric surface plane
@@ -727,11 +838,16 @@ vec3 evaluateVoxelColoredLighting(
             rayDir = safeNormalize(rayDir + worldGeoN * (0.04 - aboveGeo));
         }
 
+        // The analytic source still occludes the sky and surfaces behind it.
+        if (startEm.a > 0.01) {
+            float tHit;
+            if (rayHitsEmitterSphere(originV, rayDir, vec3(startVC) + 0.5, emitterRadius(startEm.a), tHit)) continue;
+        }
         bool hitSky = false;
         vec3 skyTrans = vec3(1.0);
         vec3 rayRad = traceVoxelHemisphereRay(
             voxelAlbedoTex, voxelEmitTex, voxelIrradTex,
-            originV, rayDir, MAX_STEPS, useBounceCache, hitSky, skyTrans
+            originV, rayDir, MAX_STEPS, useBounceCache, axis, hitSky, skyTrans
         );
         hemiAccum += rayRad;
 
@@ -750,74 +866,64 @@ vec3 evaluateVoxelColoredLighting(
         }
     }
 
-    float invHemi = 1.0 / float(HEMI_SAMPLES);
+    float invHemi = 1.0 / float(hemiSamples);
+    outLocalLight = nearLight * float(RT_BOUNCE_STRENGTH) * float(RT_COLORED_LIGHT_STRENGTH);
     vec3 totalIrrad = (hemiAccum * float(RT_BOUNCE_STRENGTH) + skyAccum * 0.35) * invHemi;
     outSkyRTVis = saturate(skyVisAccum * invHemi);
 
     // --------------------------------------------------------------------------
     // Stream B: Unbiased RIS Next-Event Estimation on 32^3 Macro-Emitter SSBO
     //   - Inner 5x5x5 deterministic scan (+-10 blocks) -> zero missed nearby lights
-    //   - 24 stratified outer candidates (+-32 blocks) -> rich distant colored fill
+    //   - Stratified outer candidates (+-32 blocks) -> rich distant colored fill
     // --------------------------------------------------------------------------
     const int NEE_COUNT = RT_NEE_SAMPLES;
-    ivec3 centerMC = clamp(ivec3(floor(originV * 0.25)), ivec3(0), MACRO_SIZE - ivec3(1));
 
-    vec3  resPos[8];
-    vec3  resFlux[8];
-    float resPHat[8];
-    float resWSum[8];
-    float resW[8];
+    vec3  resPos[NEE_COUNT];
+    vec3  resFlux[NEE_COUNT];
+    float resPHat[NEE_COUNT];
+    float resWSum[NEE_COUNT];
     for (int k = 0; k < NEE_COUNT; k++) {
         resPos[k]  = vec3(0.0);
         resFlux[k] = vec3(0.0);
         resPHat[k] = 0.0;
         resWSum[k] = 0.0;
-        resW[k]    = 0.0;
     }
 
     float rngState = ignTemporal(pixelCoord + vec2(17.3, 91.7), frameCounter * 3 + 5);
 
-    // 1) Deterministic inner 5x5x5 scan (125 cells)
-    for (int dz = -2; dz <= 2; dz++) {
-        int mz = centerMC.z + dz;
-        if (mz < 0 || mz >= 32) continue;
-        for (int dy = -2; dy <= 2; dy++) {
-            int my = centerMC.y + dy;
-            if (my < 0 || my >= 32) continue;
-            for (int dx = -2; dx <= 2; dx++) {
-                int mx = centerMC.x + dx;
-                if (mx < 0 || mx >= 32) continue;
+    // Bits enumerate the same 5x5x5 neighbourhood in x-major order.
+    for (int group = 0; group < 4; ++group) {
+        uint bits = nearby[group];
+        while (bits != 0u) {
+            int i = group * 32 + findLSB(bits);
+            bits &= bits - 1u;
+            ivec3 mc = centerMC + ivec3(i % 5, (i / 5) % 5, i / 25) - 2;
+            MacroEmitterCell cell = macroCells[macroCellIndex(mc)];
+            vec3 ePos  = cell.centroidAndCnt.xyz;
+            vec3 toE   = ePos - originV;
+            float d2   = dot(toE, toE);
+            if (d2 <= 9.0) continue; // Fully covered by the near field.
+            vec3 L = toE * inversesqrt(d2);
+            float ndl = max(dot(worldSurfN, L), 0.06);
+            float areaSoft = 1.2 + cell.centroidAndCnt.a * 0.12;
+            float pHat = luminance(cell.fluxAndWeight.rgb) * ndl / (d2 + areaSoft);
+            if (pHat <= 1e-5) continue;
 
-                MacroEmitterCell cell = macroCells[macroCellIndex(ivec3(mx, my, mz))];
-                float wCell = cell.fluxAndWeight.a;
-                if (wCell <= 0.001) continue;
-
-                vec3 ePos  = cell.centroidAndCnt.xyz / wCell;
-                vec3 toE   = ePos - originV;
-                float d2   = dot(toE, toE);
-                if (d2 < 0.04) continue;
-                vec3 L = toE * inversesqrt(d2);
-                float ndl = max(dot(worldSurfN, L), 0.06);
-                float areaSoft = 1.2 + cell.centroidAndCnt.a * 0.12;
-                float pHat = luminance(cell.fluxAndWeight.rgb) * ndl / (d2 + areaSoft);
-                if (pHat <= 1e-5) continue;
-
-                // Assign cell deterministically across reservoir slots via hashed bucket
-                int slot = int(fract(hash13(vec3(mx, my, mz)) + seedA) * float(NEE_COUNT));
-                slot = clamp(slot, 0, NEE_COUNT - 1);
-                resWSum[slot] += pHat;
-                rngState = fract(rngState + 0.7548776662466927);
-                if (rngState * resWSum[slot] < pHat) {
-                    resPos[slot]  = ePos;
-                    resFlux[slot] = cell.fluxAndWeight.rgb;
-                    resPHat[slot] = pHat;
-                }
+            // Assign cell deterministically across reservoir slots via hashed bucket
+            int slot = int(fract(hash13(vec3(mc)) + seedA) * float(NEE_COUNT));
+            slot = clamp(slot, 0, NEE_COUNT - 1);
+            resWSum[slot] += pHat;
+            rngState = fract(rngState + 0.7548776662466927);
+            if (rngState * resWSum[slot] < pHat) {
+                resPos[slot]  = ePos;
+                resFlux[slot] = cell.fluxAndWeight.rgb;
+                resPHat[slot] = pHat;
             }
         }
     }
 
-    // 2) Stratified outer 24 candidates covering +-8 macro cells (+-32 blocks)
-    const int OUTER_CANDS = 24;
+    // Far-field candidates spanning up to eight macro cells.
+    const int OUTER_CANDS = min(24, RT_NEE_SAMPLES * 3);
     for (int i = 0; i < OUTER_CANDS; i++) {
         vec3 r3 = hash33(vec3(pixelCoord * 0.5 + float(i) * 13.7, float(frameCounter & 63)));
         ivec3 off = ivec3(floor((r3 * 2.0 - 1.0) * 8.0));
@@ -829,7 +935,7 @@ vec3 evaluateVoxelColoredLighting(
         float wCell = cell.fluxAndWeight.a;
         if (wCell <= 0.001) continue;
 
-        vec3 ePos  = cell.centroidAndCnt.xyz / wCell;
+        vec3 ePos  = cell.centroidAndCnt.xyz;
         vec3 toE   = ePos - originV;
         float d2   = dot(toE, toE);
         if (d2 > 1600.0) continue;
@@ -856,11 +962,8 @@ vec3 evaluateVoxelColoredLighting(
     vec3 neeAccum = vec3(0.0);
     for (int k = 0; k < NEE_COUNT; k++) {
         if (resPHat[k] <= 1e-5 || resWSum[k] <= 1e-5) continue;
-        vec3 jit = (hash33(vec3(pixelCoord + float(k) * 7.3, float(frameCounter & 31))) - 0.5) * 0.55;
-        vec3 targetV = clamp(resPos[k] + jit, vec3(0.01), vec3(127.99));
-        ivec3 targetVC = ivec3(floor(resPos[k]));
-
-        vec3 toE = targetV - originV;
+        // Keep attenuation stable while sampling a wider emitter for soft shadows.
+        vec3 toE = resPos[k] - originV;
         float d2 = dot(toE, toE);
         float dist = sqrt(max(d2, 0.01));
         vec3 L = toE / dist;
@@ -871,13 +974,15 @@ vec3 evaluateVoxelColoredLighting(
         float wFar = smoothstep(3.0, 5.0, dist);
         if (wFar <= 0.001) continue;
 
-        vec3 vis = traceVoxelShadowRay(voxelAlbedoTex, originV, targetV, targetVC);
+        vec3 jit = hash33(vec3(pixelCoord + float(k) * 7.3, float(frameCounter & 31))) - 0.5;
+        vec3 targetV = resPos[k] + jit * 0.90;
+        vec3 vis = traceVoxelShadowRay(voxelAlbedoTex, originV, targetV, ivec3(floor(resPos[k])));
         if (maxOf(vis) <= 0.001) continue;
 
         float areaSoft = 1.2;
         float contribW = (resWSum[k] / max(resPHat[k], 1e-5));
         float atten = (ndl * wFar) / (d2 + areaSoft);
-        vec3 samp = resFlux[k] * vis * (atten * min(contribW, 24.0) * INV_PI);
+        vec3 samp = resFlux[k] * vis * (atten * min(contribW, 24.0));
         neeAccum += min(samp, vec3(12.0));
     }
     totalIrrad += neeAccum;
@@ -886,28 +991,9 @@ vec3 evaluateVoxelColoredLighting(
     // Stream C: Ray-Traced True Colored Handheld Light
     // --------------------------------------------------------------------------
 #ifdef HANDHELD_LIGHT
-    if (heldVal1 > 0 || heldVal2 > 0) {
-        int activeId  = (heldVal1 >= heldVal2) ? heldId1 : heldId2;
-        float effVal  = clamp(float(max(heldVal1, heldVal2)) + 0.25 * float(min(heldVal1, heldVal2)), 0.0, 15.0);
-        if (effVal > 0.5) {
-            vec3 handFeet = vec3(0.0, -0.15, 0.0);
-            vec3 toHand = handFeet - feetPos;
-            float handDist = length(toHand);
-            float radius = effVal * 1.15;
-            if (handDist < radius && handDist > 0.05) {
-                vec3 handV = feetToVoxelPos(handFeet, camPos);
-                ivec3 handVC = ivec3(floor(handV));
-                vec3 visH = traceVoxelShadowRay(voxelAlbedoTex, originV, handV, handVC);
-                if (maxOf(visH) > 0.001) {
-                    vec3 Lh = toHand / handDist;
-                    float ndlH = saturate(dot(worldSurfN, Lh) * 0.78 + 0.22);
-                    float attenH = sq(saturate(1.0 - handDist / radius)) / (1.0 + handDist * handDist * 0.18);
-                    vec3 handCol = getHeldItemLightColor(activeId);
-                    totalIrrad += handCol * visH * ((effVal / 15.0) * attenH * ndlH * 8.5 * float(EMISSIVE_INTENSITY));
-                }
-            }
-        }
-    }
+    // Keep moving light out of the static irradiance history.
+    outLocalLight += evaluateHeldLight(voxelAlbedoTex, originV, feetPos, worldSurfN, camPos,
+                                       heldId1, heldVal1, heldId2, heldVal2);
 #endif
 
     // Clamp extreme single-sample fireflies before SVGF accumulation

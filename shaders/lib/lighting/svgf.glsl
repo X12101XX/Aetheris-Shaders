@@ -1,86 +1,64 @@
-// ==============================================================================
-// Aetheris Shaders — SVGF Edge-Stopping À-Trous Wavelet Filter Helper
-// Smooths stochastic 3D voxel ray-traced irradiance while keeping razor-sharp
-// block edges, geometric normals, and contact shadow silhouettes!
-// ==============================================================================
+// SVGF edge-aware à-trous filtering of demodulated voxel irradiance.
 #ifndef AETHERIS_SVGF_GLSL
 #define AETHERIS_SVGF_GLSL
 
 #include "/lib/util/math.glsl"
 #include "/lib/util/space.glsl"
 
-vec4 evaluateSVGFAtrous(
-    sampler2D irradVarTex,
-    sampler2D depthTex,
-    sampler2D normTex,
-    vec2 uv,
-    vec2 texel,
-    float nearPlane,
-    float farPlane,
-    int stepSize
-) {
-    float centerDepth = texture(depthTex, uv).r;
-    vec4 centerVal = max(texture(irradVarTex, uv), vec4(0.0));
-    if (centerDepth >= 0.9999 || isHandDepth(centerDepth)) {
-        return centerVal;
-    }
+uniform sampler2D colortex10; // View depth, encoded world normal, history length
+uniform mat4 gbufferModelView;
+uniform mat4 gbufferProjectionInverse;
+uniform int frameCounter;
 
-    float centerLinZ = linearizeDepth(centerDepth, nearPlane, farPlane);
-    vec3 centerN = decodeNormal(texture(normTex, uv).zw);
-    float centerLuma = luminance(centerVal.rgb);
+vec4 evaluateSVGFAtrous(sampler2D irradVarTex, int stepSize) {
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    ivec2 size = textureSize(colortex10, 0);
+    vec4 center = texelFetch(irradVarTex, pixel, 0);
+    vec4 meta = texelFetch(colortex10, pixel, 0);
+    if (meta.a <= 0.0) return center;
 
-    // Precompute adaptive luminance variance bandwidth (wider in noisy pixels, tight on crisp edges)
-    float centerVar = max(centerVal.a, 0.0);
-    float phiL = max(4.0 * sqrt(centerVar + 1e-4), 0.14);
-    float phiZ = max(centerLinZ * 0.045, 0.12) * float(stepSize);
+    // Measure separation perpendicular to the receiver. A depth threshold
+    // scaled by the wavelet stride leaks light across parallel walls.
+    vec3 normal = decodeNormal(meta.gb);
+    vec3 viewN = worldDirToView(normal, gbufferModelView);
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(size) - rasterJitterUV(frameCounter, size);
+    vec3 ray = screenToView(vec3(uv, 0.5), gbufferProjectionInverse);
+    float planeSlope = dot(ray, viewN) / -ray.z;
+    vec2 pixelSlope = 2.0 * viewN.xy * vec2(gbufferProjectionInverse[0][0], gbufferProjectionInverse[1][1]) / vec2(size);
+    float phiZ = max(0.015, 0.0015 * meta.r);
+    float centerLuma = luminance(center.rgb);
 
-    const float kernel[5] = float[5](1.0 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0);
+    // Compact 3x3 kernel at strides 1, 2 and 4.
+    const float kernel[2] = float[2](1.0, 0.75);
+    vec3 sumRGB = center.rgb;
+    float sumVar = center.a;
+    float sumW = 1.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            if (x == 0 && y == 0) continue;
+            ivec2 offset = ivec2(x, y) * stepSize;
+            ivec2 p = pixel + offset;
+            if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, size))) continue;
+            vec4 m = texelFetch(colortex10, p, 0);
+            if (m.a <= 0.0) continue;
+            float planeError = abs(planeSlope * (m.r - meta.r) + dot(pixelSlope, vec2(offset)) * m.r);
+            if (planeError > 3.0 * phiZ) continue;
+            float ndot = saturate(dot(normal, decodeNormal(m.gb)));
+            if (ndot < 0.85) continue;
 
-    vec3  sumRGB = centerVal.rgb * (kernel[2] * kernel[2]);
-    float sumVar = centerVar * sq(kernel[2] * kernel[2]);
-    float sumW   = kernel[2] * kernel[2];
-    float sumW2  = sumW * sumW;
-
-    for (int dy = -2; dy <= 2; dy++) {
-        for (int dx = -2; dx <= 2; dx++) {
-            if (dx == 0 && dy == 0) continue;
-            vec2 offUV = clamp(uv + vec2(float(dx * stepSize), float(dy * stepSize)) * texel, vec2(0.001), vec2(0.999));
-            float sd = texture(depthTex, offUV).r;
-            if (sd >= 0.9999 || isHandDepth(sd)) continue;
-
-            float sLinZ = linearizeDepth(sd, nearPlane, farPlane);
-            float wZ = exp(-abs(sLinZ - centerLinZ) / phiZ);
-
-            vec3 sN = decodeNormal(texture(normTex, offUV).zw);
-            float ndot = max(dot(centerN, sN), 0.0);
-            // Compute exact ndot^32 cleanly without pow() NaN risk
-            float n2 = ndot * ndot;
-            float n4 = n2 * n2;
-            float n8 = n4 * n4;
-            float n16 = n8 * n8;
-            float wN = n16 * n16;
-
-            vec4 sVal = max(texture(irradVarTex, offUV), vec4(0.0));
-            float sLuma = luminance(sVal.rgb);
-            float wL = exp(-abs(sLuma - centerLuma) / phiL);
-
-            float wk = kernel[dx + 2] * kernel[dy + 2];
-            float w  = wk * wZ * wN * wL;
-            if (w <= 1e-6) continue;
-
-            sumRGB += sVal.rgb * w;
-            sumVar += max(sVal.a, 0.0) * (w * w);
-            sumW   += w;
-            sumW2  += w * w;
+            vec4 s = texelFetch(irradVarTex, p, 0);
+            // A dark, low-variance centre must still accept noisy bright neighbours.
+            float phiL = 0.10 + 0.12 * centerLuma + 4.0 * sqrt(max(center.a, s.a));
+            float w = kernel[abs(x)] * kernel[abs(y)] * sq(pow4(pow4(ndot)));
+            w *= exp(-sq(planeError / phiZ) - abs(luminance(s.rgb) - centerLuma) / phiL);
+            sumRGB += s.rgb * w;
+            sumVar += s.a * w * w;
+            sumW += w;
         }
     }
 
-    float invW = 1.0 / max(sumW, 1e-5);
-    vec3 outRGB = sumRGB * invW;
-    float outVar = sumVar / max(sumW2, 1e-8);
-    if (any(isnan(outRGB)) || any(isinf(outRGB))) outRGB = centerVal.rgb;
-    if (isnan(outVar) || isinf(outVar)) outVar = 0.0;
-    return vec4(max(outRGB, vec3(0.0)), max(outVar, 0.0));
+    // Variance of a weighted mean uses the square of the total weight.
+    return vec4(sumRGB / sumW, sumVar / sq(sumW));
 }
 
 #endif

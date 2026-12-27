@@ -31,7 +31,9 @@ void main() {
                 vec4 em = texelFetch(voxelEmitTex, vc, 0);
                 if (em.a <= 0.005) continue;
 
-                float areaWeight = max(em.a * em.a, 0.08);
+                // Match the sphere hit probability of a small emitter. Solid
+                // blocks retain the Lambertian area used by the original grid.
+                float areaWeight = em.a < 0.72 ? sq(emitterRadius(em.a)) : sq(em.a) * INV_PI;
                 float lumW = max(luminance(em.rgb), 0.05) * areaWeight;
                 vec3 voxelCenter = vec3(vc) + 0.5;
 
@@ -46,7 +48,7 @@ void main() {
     int idx = macroCellIndex(mc);
     if (wSum > 0.0001) {
         macroCells[idx].fluxAndWeight  = vec4(fluxSum, wSum);
-        macroCells[idx].centroidAndCnt = vec4(posSum, count);
+        macroCells[idx].centroidAndCnt = vec4(posSum / wSum, count);
     } else {
         macroCells[idx].fluxAndWeight  = vec4(0.0);
         macroCells[idx].centroidAndCnt = vec4(0.0);

@@ -26,7 +26,7 @@ uniform sampler2D colortex1;  // Encoded view surface & geometric normals
 uniform sampler2D colortex2;  // blockLight, skyLight, matId/255, vanillaAO
 uniform sampler2D colortex3;  // smoothness, f0, poroSSS, emission
 uniform sampler2D colortex5;  // GTAO + Contact Shadow
-uniform sampler2D colortex6;  // Raw skyRTVis from deferred1
+uniform sampler2D colortex9;  // Temporally filtered skyRTVis in A from deferred2
 uniform sampler2D colortex11; // SVGF-denoised RT colored irradiance RGB from deferred5
 uniform sampler2D depthtex0;
 
@@ -81,7 +81,7 @@ layout(location = 3) out vec4 outAlbedoAO;
 vec3 bilateralFilterAOSky(vec2 uv, float centerDepth) {
     vec2 texel = 1.0 / vec2(max(viewWidth, 1.0), max(viewHeight, 1.0));
     vec2 centerAO = texture(colortex5, uv).rg;
-    float centerSky = texture(colortex6, uv).r;
+    float centerSky = texture(colortex9, uv).a;
     vec3 accum = vec3(centerAO, centerSky) * 2.0;
     float weightSum = 2.0;
     float invOneMinusD = 1.0 / max(1.0 - centerDepth, 0.0015);
@@ -96,7 +96,7 @@ vec3 bilateralFilterAOSky(vec2 uv, float centerDepth) {
             float depthWeight = exp(-relDepthDiff * 18.0);
             float spatial = (x == 0 || y == 0) ? 1.0 : 0.65;
             float w = depthWeight * spatial;
-            accum += vec3(texture(colortex5, offUV).rg, texture(colortex6, offUV).r) * w;
+            accum += vec3(texture(colortex5, offUV).rg, texture(colortex9, offUV).a) * w;
             weightSum += w;
         }
     }
@@ -104,10 +104,6 @@ vec3 bilateralFilterAOSky(vec2 uv, float centerDepth) {
 }
 
 void main() {
-#ifndef DIMENSION_NETHER
-    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
-                                       float(shadowMapResolution));
-#endif
     float depth = texture(depthtex0, texcoord).r;
     vec4 normData = texture(colortex1, texcoord);
     vec4 matLight = texture(colortex2, texcoord);
@@ -254,8 +250,15 @@ void main() {
     float shadowMask = 1.0;
     vec3 directLight = vec3(0.0);
 #ifndef DIMENSION_NETHER
+#ifdef DIMENSION_END
+    float skyGate = 1.0;
+#else
+    float skyGate = smoothstep(0.03, 0.25, skyLight);
+#endif
     vec3 shadowTrans = vec3(1.0);
-    if (!isHand) {
+    if (!isHand && skyGate > 0.0) {
+        mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                           float(shadowMapResolution));
         float playerOcclusion;
         shadowTrans = sampleShadowMap(
             shadowtex0, shadowtex1, shadowcolor0, shadowcolor1,
@@ -288,11 +291,6 @@ void main() {
 #endif
     }
 
-#ifdef DIMENSION_END
-    float skyGate = 1.0;
-#else
-    float skyGate = smoothstep(0.03, 0.25, skyLight);
-#endif
     directLight = evaluateDirectPBR(mat, worldSurfN, V, atm.lightDir, atm.directColor, shadowTrans * skyGate);
 #else
     // Deep, moody volcanic cavern relief: intentionally low so true RT lava/fire/soul/portal light dominates!
@@ -409,8 +407,8 @@ void main() {
 #ifdef HANDHELD_LIGHT
         int effHeld = max(heldBlockLightValue, heldBlockLightValue2);
         if (effHeld > 0) {
-            int activeId = (heldBlockLightValue >= heldBlockLightValue2) ? heldItemId : heldItemId2;
-            rtIrrad += getHeldItemLightColor(activeId) * (float(effHeld) / 15.0) * 0.55;
+            rtIrrad += heldLightColor(heldItemId, heldBlockLightValue, heldItemId2, heldBlockLightValue2)
+                     * (float(effHeld) / 15.0) * 0.55;
         }
 #endif
     }
@@ -464,6 +462,9 @@ void main() {
     if (mat.emission > 0.005) {
         if (isHand) {
             emissiveLight = mat.albedo * (mat.emission * 2.2) * EMISSIVE_INTENSITY;
+        } else if (mat.authored) {
+            // The pack supplies both the emission mask and the colour.
+            emissiveLight = mat.albedo * (mat.emission * 10.6 * EMISSIVE_INTENSITY);
         } else if (matId == MAT_NETHER_VEINS) {
             float veinPulse = 0.78 + 0.22 * sin(frameTimeCounter * 1.85 + worldPos.y * 0.72 + worldPos.x * 0.34 + worldPos.z * 0.34);
             float vL = luminance(mat.albedo);

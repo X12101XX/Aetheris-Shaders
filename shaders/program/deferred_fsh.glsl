@@ -100,7 +100,8 @@ void main() {
         return;
     }
 
-    int matId = int(floor(texture(colortex2, texcoord).b * 255.0 + 0.5));
+    vec4 matLight = texture(colortex2, texcoord);
+    int matId = int(floor(matLight.b * 255.0 + 0.5));
     if (matId == MAT_FIRE || matId == MAT_SOUL_FIRE || matId == MAT_LAVA || matId == MAT_LIGHTNING || matId == MAT_HAND) {
         outAOContact = vec4(1.0, 1.0, 0.0, 1.0);
         return;
@@ -130,7 +131,11 @@ void main() {
     vec3 viewLightDir = worldDirToView(atm.lightDir, gbufferModelView);
 
     float ndl = dot(viewGeoN, viewLightDir);
-    if (ndl > 0.04 && matId != MAT_SNOW) {
+    bool needContact = matId != MAT_SNOW && matId != MAT_FOLIAGE && matId != MAT_LEAVES;
+#ifndef DIMENSION_END
+    needContact = needContact && matLight.g > 0.03;
+#endif
+    if (ndl > 0.04 && needContact) {
         float dist = max(-viewPos.z, 0.25);
         float slopeOff = mix(1.5, 0.8, saturate(ndl));
         vec3 contactOrigin = viewPos + viewGeoN * clamp(dist * 0.012 * slopeOff, 0.028, 0.09);

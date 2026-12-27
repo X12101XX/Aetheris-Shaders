@@ -1,24 +1,20 @@
 // ==============================================================================
 // Aetheris Shaders — Deferred Pass 5 FSH: SVGF À-Trous Filter (Step = 4)
-// Reads colortex12 -> Writes colortex11
+// Reads colortex6 + colortex7 -> Writes colortex11
 // ==============================================================================
 
 #include "/lib/settings.glsl"
 #include "/lib/lighting/svgf.glsl"
 
-uniform sampler2D colortex12;
-uniform sampler2D colortex1;
-uniform sampler2D depthtex0;
-uniform float near;
-uniform float far;
-uniform float viewWidth;
-uniform float viewHeight;
-
-in vec2 texcoord;
+uniform sampler2D colortex6;
+uniform sampler2D colortex7;
 
 layout(location = 0) out vec4 outFiltered;
 
 void main() {
-    vec2 texel = 1.0 / vec2(max(viewWidth, 1.0), max(viewHeight, 1.0));
-    outFiltered = evaluateSVGFAtrous(colortex12, depthtex0, colortex1, texcoord, texel, near, far, 4);
+    outFiltered = evaluateSVGFAtrous(colortex6, 4);
+    // Preserve sharp material normals and avoid reprojecting the lamp footprint.
+    outFiltered.rgb += texelFetch(colortex7, ivec2(gl_FragCoord.xy), 0).rgb;
+    float limit = 28.0 * float(RT_COLORED_LIGHT_STRENGTH);
+    outFiltered.rgb *= limit / max(limit, maxOf(outFiltered.rgb));
 }

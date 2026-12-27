@@ -6,6 +6,12 @@
 #include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
 #include "/lib/lighting/pbr.glsl"
+#include "/lib/lighting/labpbr.glsl"
+
+#ifdef LABPBR_SUPPORT
+uniform sampler2D normals;
+uniform mat4 gbufferModelView;
+#endif
 
 uniform sampler2D gtexture;
 uniform float alphaTestRef;
@@ -26,9 +32,9 @@ layout(location = 3) out vec4 outPBR;
 
 int mapBlockEntityMatId(int id) {
     if (id == 10008 || id == 10021 || id == 10027 || id == 10028) return MAT_EMISSIVE_WARM;
-    if (id == 10009 || id == 10022 || id == 10023 || id == 10024) return MAT_EMISSIVE_COOL;
+    if (id == 10009 || id == 10022 || id == 10023 || id == 10024 || id == 10029) return MAT_EMISSIVE_COOL;
     if (id == 10010 || id == 10025 || id == 10026) return MAT_EMISSIVE_MAGIC;
-    if (id == 10011) return MAT_METAL;
+    if (id == 10011 || id == 10031) return MAT_METAL;
     if (id == 10012) return MAT_POLISHED;
     return MAT_DEFAULT;
 }
@@ -43,7 +49,29 @@ void main() {
     vec3 geoN = safeNormalize(viewNormal);
     vec3 albedoLinear = srgbToLinear(tex.rgb);
     int matId = mapBlockEntityMatId(bEntityId);
-    vec4 pbr = generateAutoPBR(tex.rgb, matId);
+    vec4 pbr;
+    vec3 surfN = geoN;
+    float ao = 1.0;
+#ifdef LABPBR_SUPPORT
+    vec4 sTex = texture(specular, texcoord);
+    vec4 nTex = texture(normals, texcoord);
+    // Block entities need a derivative frame since at_tangent may be absent.
+    vec3 dx = mat3(gbufferModelView) * dFdx(feetPosOut);
+    vec3 dy = mat3(gbufferModelView) * dFdy(feetPosOut);
+    vec2 du = dFdx(texcoord), dv = dFdy(texcoord);
+    float det = du.x * dv.y - du.y * dv.x;
+    if (bEntityId != 10016 && hasLabNormal(nTex)) {
+        ao = nTex.b;
+        if (abs(det) > 1e-12) {
+            vec3 T = safeNormalize((dx * dv.y - dy * du.y) * sign(det));
+            vec3 B = safeNormalize((dy * du.x - dx * dv.x) * sign(det));
+            surfN = safeNormalize(mat3(T, B, geoN) * labTangentNormal(nTex.xy));
+        }
+    }
+    if (hasLabSpecular(sTex)) pbr = packLabMaterial(sTex);
+    else
+#endif
+        pbr = generateAutoPBR(tex.rgb, matId);
 
     if (bEntityId == 10016) {
         vec3 viewDir = safeNormalize(feetPosOut);
@@ -82,7 +110,7 @@ void main() {
     }
 
     outAlbedo   = vec4(albedoLinear, 1.0);
-    outNormals  = vec4(encodeNormal(geoN), encodeNormal(geoN));
-    outMatLight = vec4(lmcoord.x, lmcoord.y, float(matId) / 255.0, 1.0);
+    outNormals  = vec4(encodeNormal(surfN), encodeNormal(geoN));
+    outMatLight = vec4(lmcoord.x, lmcoord.y, float(matId) / 255.0, ao);
     outPBR      = pbr;
 }

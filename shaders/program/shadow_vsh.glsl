@@ -8,6 +8,7 @@
 #include "/lib/util/space.glsl"
 #include "/lib/util/waving.glsl"
 #include "/lib/lighting/voxel.glsl"
+#include "/lib/lighting/labpbr.glsl"
 
 in vec4 mc_Entity;
 in vec2 mc_midTexCoord;
@@ -36,7 +37,7 @@ flat out float vBlockId;
 bool isEmissiveBlockId(int id) {
     return (id == 10008 || id == 10009 || id == 10010 || id == 10016
          || id == 10017 || id == 10018 || id == 10019 || id == 10020
-         || (id >= 10021 && id <= 10028));
+         || (id >= 10021 && id <= 10029));
 }
 
 void main() {
@@ -81,6 +82,9 @@ void main() {
                 vc, valid, albOcc, emitRad
             );
             if (valid) {
+#ifdef LABPBR_SUPPORT
+                applyLabVoxelEmission(blockId, mc_midTexCoord, albOcc.rgb, emitRad);
+#endif
                 imageStore(voxelAlbedoImg, vc, albOcc);
                 if (emitRad.a > 0.001) {
                     imageStore(voxelEmitImg, vc, emitRad);

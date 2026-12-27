@@ -8,7 +8,7 @@
 // ------------------------------------------------------------------------------
 // Iris Pipeline Constants (parsed directly by Iris)
 // ------------------------------------------------------------------------------
-const int   shadowMapResolution     = 2048;  // [1024 2048 3072 4096]
+const int   shadowMapResolution     = 1024;  // [1024 2048 3072 4096]
 const float shadowDistance          = 160.0; // [96.0 128.0 160.0 192.0 256.0]
 const float voxelDistance           = 64.0;
 const float sunPathRotation         = -35.0; // [-50.0 -40.0 -35.0 -25.0 -15.0 0.0 15.0 25.0 35.0]
@@ -32,9 +32,9 @@ const float centerDepthHalflife     = 1.0;
 #define GTAO_STRENGTH 1.0            // [0.5 0.75 1.0 1.25 1.5]
 #define RT_GI
 #define RT_GI_STRENGTH 1.0           // [0.4 0.7 1.0 1.35 1.75]
-#define RT_SAMPLES 16                // [8 12 16 24 32]
-#define RT_MAX_STEPS 48              // [24 36 48 64]
-#define RT_NEE_SAMPLES 6             // [2 4 6 8]
+#define RT_SAMPLES 8                 // [4 6 8 12 16 24 32]
+#define RT_MAX_STEPS 36              // [24 36 48 64]
+#define RT_NEE_SAMPLES 4             // [2 4 6 8]
 #define RT_BOUNCE_STRENGTH 1.15      // [0.5 0.85 1.15 1.45 1.8]
 #define RT_COLORED_LIGHT_STRENGTH 1.25 // [0.6 0.9 1.25 1.55 1.9]
 #define SUBSURFACE_SCATTERING

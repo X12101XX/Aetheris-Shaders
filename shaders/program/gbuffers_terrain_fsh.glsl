@@ -9,11 +9,11 @@
 #include "/lib/util/math.glsl"
 #include "/lib/util/fire.glsl"
 #include "/lib/lighting/pbr.glsl"
+#include "/lib/lighting/labpbr.glsl"
 #include "/lib/lighting/voxel.glsl"
 
 uniform sampler2D gtexture;
 uniform sampler2D normals;
-uniform sampler2D specular;
 uniform vec3 cameraPosition;
 uniform float frameTimeCounter;
 uniform float alphaTestRef;
@@ -158,21 +158,22 @@ void main() {
         return;
     }
 
+    vec4 pbrData;
 #ifdef LABPBR_SUPPORT
+    vec4 sTex = textureGrad(specular, texcoord, dUVdx, dUVdy);
     vec4 nTex = textureGrad(normals, texcoord, dUVdx, dUVdy);
-    bool hasLabNormal = (length(nTex.xy - vec2(0.5)) > 0.008)
-                     || (nTex.b < 0.992 && nTex.b > 0.004)
-                     || (nTex.a < 0.992 && nTex.a > 0.004);
-    if (hasLabNormal) {
-        vec2 nXY = nTex.xy * 2.0 - 1.0;
-        float nZ = sqrt(saturate(1.0 - dot(nXY, nXY)));
-        surfN = safeNormalize(TBN * vec3(nXY, nZ));
-        if (nTex.b > 0.01) {
-            finalAO *= mix(1.0, nTex.b, 0.55);
-        }
-        usedLabNormal = true;
+    bool authored = hasLabSpecular(sTex);
+    // Keep intentionally flat parts of a material flat.
+    bool mappedNormal = hasLabNormal(nTex);
+    usedLabNormal = authored || mappedNormal;
+    if (mappedNormal) {
+        surfN = safeNormalize(TBN * labTangentNormal(nTex.xy));
+        finalAO *= nTex.b;
     }
+    if (authored) pbrData = packLabMaterial(sTex);
+    else
 #endif
+        pbrData = generateAutoPBR(albedoSrgb, matId);
 
 #ifdef PROCEDURAL_NORMALS
     if (!usedLabNormal && BUMP_STRENGTH > 0.001 && matId != MAT_FOLIAGE && matId != MAT_LEAVES && matId != MAT_GLASS && matId != MAT_WATER && viewDist < 42.0) {
@@ -199,15 +200,6 @@ void main() {
             vec3 tanBump = safeNormalize(vec3(grad.x, grad.y, 1.0));
             surfN = safeNormalize(TBN * tanBump);
         }
-    }
-#endif
-
-    vec4 pbrData = generateAutoPBR(albedoSrgb, matId);
-#ifdef LABPBR_SUPPORT
-    vec4 sTex = textureGrad(specular, texcoord, dUVdx, dUVdy);
-    float labEmit = (sTex.a < 0.996 && sTex.a > 0.002) ? sTex.a : 0.0;
-    if (sTex.r + sTex.g + sTex.b + labEmit > 0.004) {
-        pbrData = vec4(sTex.r, sTex.g, sTex.b, max(labEmit, pbrData.a * 0.5));
     }
 #endif
 

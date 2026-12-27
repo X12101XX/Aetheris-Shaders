@@ -7,6 +7,7 @@
 #include "/lib/util/math.glsl"
 #include "/lib/util/waving.glsl"
 #include "/lib/lighting/voxel.glsl"
+#include "/lib/lighting/labpbr.glsl"
 
 in vec4 mc_Entity;
 in vec2 mc_midTexCoord;
@@ -44,12 +45,12 @@ int mapBlockToMatId(int id) {
     if (id == 10002 || id == 10003) return MAT_FOLIAGE;
     if (id == 10004) return MAT_LEAVES;
     if (id == 10005) return MAT_ICE;
-    if (id == 10006) return MAT_GLASS;
+    if (id == 10006 || id == 10032) return MAT_GLASS;
     if (id == 10007) return MAT_SNOW;
     if (id == 10008 || id == 10021 || id == 10027 || id == 10028) return MAT_EMISSIVE_WARM;
-    if (id == 10009 || id == 10022 || id == 10023 || id == 10024) return MAT_EMISSIVE_COOL;
+    if (id == 10009 || id == 10022 || id == 10023 || id == 10024 || id == 10029) return MAT_EMISSIVE_COOL;
     if (id == 10010 || id == 10016 || id == 10025 || id == 10026) return MAT_EMISSIVE_MAGIC;
-    if (id == 10011) return MAT_METAL;
+    if (id == 10011 || id == 10031) return MAT_METAL;
     if (id == 10012) return MAT_POLISHED;
     if (id == 10013) return MAT_ORE;
     if (id == 10014) return MAT_SLIME;
@@ -63,7 +64,7 @@ int mapBlockToMatId(int id) {
 bool isTerrainEmissiveBlock(int id) {
     return (id == 10008 || id == 10009 || id == 10010 || id == 10016
          || id == 10017 || id == 10018 || id == 10019 || id == 10020
-         || (id >= 10021 && id <= 10028));
+         || (id >= 10021 && id <= 10029));
 }
 
 void main() {
@@ -97,6 +98,9 @@ void main() {
             vc, valid, albOcc, emitRad
         );
         if (valid) {
+#ifdef LABPBR_SUPPORT
+            applyLabVoxelEmission(blockId, mc_midTexCoord, albOcc.rgb, emitRad);
+#endif
             imageStore(voxelAlbedoImg, vc, albOcc);
             if (emitRad.a > 0.001) {
                 imageStore(voxelEmitImg, vc, emitRad);

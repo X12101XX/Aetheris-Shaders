@@ -240,9 +240,9 @@ void main() {
 
 
 def check_leaf_coverage(ctx):
-    """Run the pack's actual shadow fragment shader across a moving alpha cutout."""
+    """Leaves use stable canopy coverage while smaller plants retain cutouts."""
     vert = VERTEX.replace("void main()", """
-uniform float phase;
+uniform float phase, blockId;
 out vec2 texcoord, tileHalfSize, lmcoord;
 flat out vec2 midTexCoord;
 out vec4 glcolor;
@@ -254,7 +254,7 @@ void main()""").replace("gl_Position =", """
     glcolor = vec4(1.);
     lmcoord = vec2(0.);
     vWorldNormal = vec3(0,1,0);
-    vBlockId = 10004.;
+    vBlockId = blockId;
     gl_Position =""")
     frag = preprocess(str(ROOT / "shadow.fsh")).replace("430 compatibility", "330").replace("330 compatibility", "330")
     prog = ctx.program(vertex_shader=vert, fragment_shader=frag)
@@ -264,15 +264,63 @@ void main()""").replace("gl_Position =", """
     atlas.use(0)
     target = ctx.framebuffer([ctx.texture((16, 16), 4, dtype="f4") for _ in range(2)])
     target.use()
-    coverage = []
-    for fraction in (0., .5, 1.):
-        prog["phase"].value = fraction/16
-        target.clear()
+    for block, expected in ((10004, [.8]*3), (10002, [1., .5, 0.])):
+        prog["blockId"].value = block
+        coverage = []
+        for fraction in (0., .5, 1.):
+            prog["phase"].value = fraction/16
+            target.clear()
+            vao.render(vertices=3)
+            data = array("f", target.read(attachment=1,components=4,dtype="f4"))
+            coverage.append(max(0, 2*data[7*4+3]-1))
+        assert all(abs(a-b) < .001 for a, b in zip(coverage, expected)), coverage
+    print("canopy and plant cutout coverage: PASS")
+
+
+def check_held_light(ctx):
+    """Trace a soul torch through a single voxel and through a wall-adjacent pane."""
+    source = "#version 330\n" + preprocess(str(ROOT / "lib/lighting/voxel.glsl"))
+    prog = ctx.program(vertex_shader=VERTEX, fragment_shader=source + """
+uniform sampler3D volume;
+uniform int blockId;
+out vec4 result;
+void main() {
+    vec4 voxel, emission;
+    classifyVoxelBlock(blockId, 0., vec3(0.), vec3(0.), voxel, emission);
+    vec3 feet = vec3(0., -.15, -4.), camera = vec3(.5), n = vec3(0,0,1);
+    vec3 origin = feetToVoxelPos(feet, camera) + .06*n;
+    bool offhand = gl_FragCoord.x > 1.;
+    vec3 light = evaluateHeldLight(volume, origin, feet, n, camera,
+                                  20002, offhand ? 0 : 10, 20002, offhand ? 10 : 0);
+    result = vec4(light, voxel.a);
+}
+""")
+    target = ctx.simple_framebuffer((2, 1), dtype="f4")
+    target.use()
+    vao = ctx.vertex_array(prog, [])
+    volume = ctx.texture3d((128, 128, 128), 4, bytes(128**3 * 4))
+    volume.use(0)
+
+    def trace(block, rgba, z=62):
+        prog["blockId"].value = block
+        volume.write(bytes(rgba), viewport=(64, 64, z, 1, 1, 1))
         vao.render(vertices=3)
-        data = array("f", target.read(attachment=1,components=4,dtype="f4"))
-        coverage.append(max(0, 2*data[7*4+3]-1))
-    assert coverage == [1., .5, 0.], coverage
-    print("leaf cutout coverage: PASS", coverage)
+        data = array("f", target.read(components=4, dtype="f4"))
+        volume.write(bytes(4), viewport=(64, 64, z, 1, 1, 1))
+        assert data[:4] == data[4:], "offhand light mismatch"
+        return data[:4]
+
+    clear = trace(10030, [0]*4)
+    assert clear[3] == 0 and clear[2] > clear[1] > clear[0] > 0
+    pane = trace(10032, [245, 250, 255, 66])
+    assert abs(pane[3] - .26) < .001 and pane[2] > .97 * clear[2]
+    red = [242, 20, 20, 66]
+    stained = trace(10006, red)
+    assert stained == trace(10006, red, 60), "pane lost at ray origin"
+    assert stained[0] > .9 * clear[0] and stained[2] < .4 * clear[2]
+    assert not any(trace(0, [255]*4)[:3]), "light leaked through opaque wall"
+    volume.release()
+    print("held light transmission: PASS")
 
 
 def check_transmission(ctx):
@@ -339,6 +387,7 @@ def main():
     ctx = moderngl.create_standalone_context(backend="egl", require=330)
     check_projection(ctx)
     check_leaf_coverage(ctx)
+    check_held_light(ctx)
     check_transmission(ctx)
     check_world_shadows(ctx)
     for quality in (2, 1, 3, 0):

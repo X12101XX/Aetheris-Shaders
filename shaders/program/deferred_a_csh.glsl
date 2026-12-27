@@ -8,6 +8,7 @@
 #include "/lib/util/math.glsl"
 #include "/lib/util/space.glsl"
 #include "/lib/atmosphere/sky.glsl"
+#define VOXEL_USE_MACRO_SSBO
 #include "/lib/lighting/voxel.glsl"
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
@@ -43,13 +44,31 @@ vec3 readPrevIrrad(ivec3 vc, bool writeToA) {
                     : texelFetch(voxelIrradATex, vc, 0).rgb;
 }
 
+// The previous compute pass has finished writing macroCells. Share this
+// neighbourhood scan across all receivers in the same 4x4x4 region.
+void buildEmitterMask(ivec3 center) {
+    uvec4 mask = uvec4(0u);
+    for (int z = -2; z <= 2; ++z) {
+        for (int y = -2; y <= 2; ++y) {
+            for (int x = -2; x <= 2; ++x) {
+                ivec3 mc = center + ivec3(x, y, z);
+                if (any(lessThan(mc, ivec3(0))) || any(greaterThanEqual(mc, MACRO_SIZE))) continue;
+                if (macroCells[macroCellIndex(mc)].fluxAndWeight.a <= 0.001) continue;
+                int bit = (z + 2) * 25 + (y + 2) * 5 + x + 2;
+                mask[bit >> 5] |= 1u << uint(bit & 31);
+            }
+        }
+    }
+    nearbyEmitters[macroCellIndex(center)] = mask;
+}
+
 void main() {
     ivec3 vc = ivec3(gl_GlobalInvocationID.xyz);
-    if (!inVoxelBounds(vc)) return;
+    if (all(lessThan(vc, MACRO_SIZE))) buildEmitterMask(vc);
 
     bool writeToA = ((frameCounter & 1) == 0);
     vec4 albOcc = texelFetch(voxelAlbedoTex, vc, 0);
-    vec4 emit   = texelFetch(voxelEmitTex, vc, 0);
+    vec4 emit = albOcc.a > 0.0 ? texelFetch(voxelEmitTex, vc, 0) : vec4(0.0);
 
     // Empty / water / non-scattering voxels simply clear/copy zero radiance
     if (albOcc.a < 0.45 && emit.a <= 0.005) {
@@ -151,26 +170,20 @@ void main() {
 #endif
                 break;
             }
-            vec4 eHit = texelFetch(voxelEmitTex, rvc, 0);
+            vec4 aHit = texelFetch(voxelAlbedoTex, rvc, 0);
+            vec4 eHit = aHit.a > 0.0 ? texelFetch(voxelEmitTex, rvc, 0) : vec4(0.0);
             if (eHit.a > 0.005) {
                 gather += max(eHit.rgb, vec3(0.0)) * throughput;
-                if (texelFetch(voxelAlbedoTex, rvc, 0).a >= 0.72) break;
+                if (aHit.a >= 0.72) break;
             }
-            vec4 aHit = texelFetch(voxelAlbedoTex, rvc, 0);
             if (aHit.a >= 0.72) {
-                gather += max(readPrevIrrad(rvc, writeToA), vec3(0.0)) * throughput * 0.72;
+                gather += max(readPrevIrrad(rvc + camDelta, writeToA), vec3(0.0)) * throughput * 0.72;
                 break;
             } else if (aHit.a >= 0.20 && aHit.a < 0.42) {
                 throughput *= mix(vec3(1.0), clamp(aHit.rgb * 1.45, vec3(0.04), vec3(0.98)), 0.78);
             }
 
-            if (tMax.x < tMax.y) {
-                if (tMax.x < tMax.z) { rvc.x += stepDir.x; tMax.x += invDir.x; }
-                else                 { rvc.z += stepDir.z; tMax.z += invDir.z; }
-            } else {
-                if (tMax.y < tMax.z) { rvc.y += stepDir.y; tMax.y += invDir.y; }
-                else                 { rvc.z += stepDir.z; tMax.z += invDir.z; }
-            }
+            stepVoxel(rvc, tMax, stepDir, invDir);
         }
     }
 

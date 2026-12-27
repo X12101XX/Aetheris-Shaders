@@ -58,6 +58,12 @@ uniform float thunderStrength;
 uniform int frameCounter;
 uniform int moonPhase;
 uniform int isEyeInWater;
+#ifdef HANDHELD_LIGHT
+uniform int heldItemId;
+uniform int heldItemId2;
+uniform int heldBlockLightValue;
+uniform int heldBlockLightValue2;
+#endif
 
 in vec2 texcoord;
 
@@ -65,11 +71,6 @@ layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec2 outShadowHistory;
 
 void main() {
-#ifndef DIMENSION_NETHER
-    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
-                                       float(shadowMapResolution));
-    mat4 shadowInv = stableShadowInverse(shadowModelView, shadowView, shadowModelViewInverse);
-#endif
     vec4 background = texture(colortex0, texcoord);
     vec3 bgColor   = background.rgb;
     vec4 transData = texture(colortex7, texcoord);
@@ -95,6 +96,11 @@ void main() {
         return;
     }
 
+#ifndef DIMENSION_NETHER
+    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                       float(shadowMapResolution));
+    mat4 shadowInv = stableShadowInverse(shadowModelView, shadowView, shadowModelViewInverse);
+#endif
     vec4 transAlbedo = texture(colortex5, texcoord);
     vec4 transNorms  = texture(colortex6, texcoord);
 
@@ -121,6 +127,15 @@ void main() {
     vec3 viewDir  = safeNormalize(frontView);
     vec3 worldV   = safeNormalize(-frontFeet);
     float ssrWeight = screenReflectionWeight(viewDist);
+    vec3 handLight = vec3(0.0);
+#ifdef HANDHELD_LIGHT
+    if (max(heldBlockLightValue, heldBlockLightValue2) > 0 && matId != MAT_EMISSIVE_MAGIC) {
+        float side = dot(worldGeoN, worldV) < 0.0 ? -1.0 : 1.0;
+        vec3 origin = feetToVoxelPos(frontFeet, cameraPosition) + worldGeoN * (0.06 * side);
+        handLight = evaluateHeldLight(voxelAlbedoTex, origin, frontFeet, worldSurfN * side, cameraPosition,
+                                     heldItemId, heldBlockLightValue, heldItemId2, heldBlockLightValue2) * INV_PI;
+    }
+#endif
 
 #ifdef DIMENSION_END
     vec3 endShadowVec = dot(shadowLightPosition, shadowLightPosition) > 0.01 ? shadowLightPosition : sunPosition;
@@ -215,7 +230,7 @@ void main() {
 
         vec3 hemiWaterAmb = mix(atm.ambientGround, atm.ambientSky, 0.72) * ambScale;
         vec3 waterLight = (hemiWaterAmb * 0.88 + atm.directColor * (0.28 + 0.72 * shadowVis) * 0.42 * directVis) * skyVis
-                        + voxelProbe * 0.85
+                        + voxelProbe * 0.85 + handLight
                         + vec3(0.008, 0.015, 0.022);
 
         vec3 bodyColor;
@@ -324,7 +339,7 @@ void main() {
                 float foamMask = edgeBand * smoothstep(0.60, 0.86, lace);
                 float weatherBoost = mix(0.22, 0.38, rainStrength) * biomeFoamScale;
                 vec3 foamLight = (hemiWaterAmb * 0.88 + atm.directColor * shadowVis * 0.32 * directVis) * skyVis
-                               + voxelProbe * 0.75
+                               + voxelProbe * 0.75 + handLight
                                + vec3(0.012);
                 // Water-tinted translucent meniscus froth instead of chalky opaque white!
                 vec3 foamCol = mix(scatterCol * 2.2 + vec3(0.55), vec3(0.84, 0.92, 0.96), 0.62) * foamLight;
@@ -364,7 +379,9 @@ void main() {
                    + vec3(0.006);
 #endif
 
-    vec3 surfaceCol = tint * surfLight;
+    // Tint only the surface contribution. The background already contains
+    // the ray traced through the glass and is blended by opacity below.
+    vec3 surfaceCol = tint * (surfLight + handLight);
 
     if (matId == MAT_ICE || matId == MAT_SLIME) {
 #ifdef DIMENSION_NETHER

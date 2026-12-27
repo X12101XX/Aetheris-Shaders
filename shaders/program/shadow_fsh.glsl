@@ -40,13 +40,22 @@ void main() {
         return;
     }
 
-    // Integrate the projected texel footprint instead of flipping a whole
-    // shadow texel as a leaf hole passes its centre. Stay inside the sprite.
+    // Cast one partially occluding canopy per leaf block. A single tile-centre
+    // lookup preserves the tint for reflections without tracing the cutout holes.
+    if (blockId == 10004) {
+        vec3 leaf = textureLod(gtexture, midTexCoord, 2.0).rgb * glcolor.rgb;
+        const float coverage = 0.80;
+        outShadowColor0 = vec4(leaf, 1.0);
+        outShadowColor1 = vec4(encodeNormal(worldN), 1.0, 0.5 + 0.5 * coverage);
+        return;
+    }
+
+    // Retain cutout coverage for short plants and vines.
     vec2 dx = dFdx(texcoord), dy = dFdy(texcoord);
     vec4 texSample;
     float coverage = 1.0;
 #if SHADOW_QUALITY > 0
-    if (blockId >= 10002 && blockId <= 10004) {
+    if (blockId == 10002 || blockId == 10003) {
         vec2 limit = max(tileHalfSize - 0.5 / vec2(textureSize(gtexture, 0)), vec2(0.0));
         vec2 lo = midTexCoord - limit, hi = midTexCoord + limit;
         vec2 u = 0.25 * (dx + dy), v = 0.25 * (dx - dy);
@@ -76,7 +85,7 @@ void main() {
 
     vec3 rgb = texSample.rgb * glcolor.rgb;
     float alpha = texSample.a;
-    bool isOpaque = (blockId != 10006 && blockId != 10005 && blockId != 10014 && alpha > 0.92);
+    bool isOpaque = (blockId != 10006 && blockId != 10032 && blockId != 10005 && blockId != 10014 && alpha > 0.92);
 
     outShadowColor0 = vec4(rgb, isOpaque ? 1.0 : clamp(alpha, 0.16, 0.90));
     // Preserve depth, albedo and solidity for ordinary shadows and diffuse GI.

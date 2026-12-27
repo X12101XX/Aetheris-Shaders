@@ -21,6 +21,7 @@ const bool colortex4Clear = false;
 const bool colortex8Clear = false;
 const bool colortex9Clear = false;
 const bool colortex10Clear = false;
+const bool colortex12Clear = false;
 
 #define DIMENSION_OVERWORLD
 #include "/program/composite_fsh.glsl"

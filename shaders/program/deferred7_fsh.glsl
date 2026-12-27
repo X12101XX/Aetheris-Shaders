@@ -67,11 +67,6 @@ layout(location = 1) out vec4 outClearTrans;
 
 void main() {
     outClearTrans = vec4(0.0);
-#ifndef DIMENSION_NETHER
-    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
-                                       float(shadowMapResolution));
-    mat4 shadowInv = stableShadowInverse(shadowModelView, shadowView, shadowModelViewInverse);
-#endif
     vec4 scene = texture(colortex0, texcoord);
     vec3 color = scene.rgb;
     float depth = texture(depthtex0, texcoord).r;
@@ -98,10 +93,13 @@ void main() {
     }
 
     vec4 pbrRaw = texture(colortex3, texcoord);
-    vec4 albAO  = texture(colortex6, texcoord);
-    vec3 trueAlbedo = max(albAO.rgb, vec3(0.0));
     float smoothness = pbrRaw.r;
     float skyLight   = matLight.g;
+
+    if (smoothness < 0.36) {
+        outColor = scene;
+        return;
+    }
 
     vec2 jitterUV = rasterJitterUV(frameCounter, textureSize(depthtex0, 0));
     vec3 viewPos = screenToView(vec3(texcoord - jitterUV, depth), gbufferProjectionInverse);
@@ -118,6 +116,7 @@ void main() {
         return;
     }
 
+    vec3 trueAlbedo = max(textureLod(colortex6, texcoord, 0.0).rgb, vec3(0.0));
     MaterialPBR mat = unpackMaterial(trueAlbedo, pbrRaw, matId);
     vec3 F0 = computeF0(mat);
 
@@ -174,6 +173,9 @@ void main() {
             vec4 worldRT = vec4(0.0);
 #ifndef DIMENSION_NETHER
 #ifdef RT_REFLECTIONS
+            mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                               float(shadowMapResolution));
+            mat4 shadowInv = stableShadowInverse(shadowModelView, shadowView, shadowModelViewInverse);
             worldRT = traceWorldShadowReflection(
                 shadowtex1, shadowcolor0, shadowcolor1,
                 feetPos, worldGeoN, worldRefl, atm,

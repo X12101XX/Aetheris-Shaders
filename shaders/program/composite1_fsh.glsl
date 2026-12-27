@@ -252,6 +252,8 @@ void applyUnifiedVolumetricFog(
 #else
     int fogSteps = 14;
 #endif
+    // Short paths need fewer strata to maintain the same spatial density.
+    fogSteps = min(fogSteps, 5 + int(maxDist * 0.30));
     float invFogSteps = 1.0 / float(fogSteps);
 
     // Precompute affine shadow-clip ray ONCE outside the loop (eliminates 2 mat4*vec4 per step!)
