@@ -419,7 +419,7 @@ void main() {
     print(f"translucent shadow: PASS ({FRAMES} frames, widths {widths})")
     program["testTranslucency"].value = False
 
-    for label, mat_id, reflectable in (("entity", 15, True), ("player", 21, False)):
+    for label, mat_id, reflectable in (("entity", 15, True), ("player", 23, False)):
         material.write(bytes([0, 0, mat_id, 255]) * size**2)
         surface.write(bytes([128, 255, 255, 255 if reflectable else 0]) * size**2)
         vao.render(vertices=3)
