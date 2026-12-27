@@ -14,6 +14,7 @@
 #ifndef DIMENSION_NETHER
 #include "/lib/atmosphere/clouds.glsl"
 #include "/lib/lighting/shadows.glsl"
+#include "/lib/lighting/shadow_history.glsl"
 #include "/lib/lighting/raytrace.glsl"
 #endif
 
@@ -124,6 +125,11 @@ vec4 bilateralFilterColoredLight(vec2 uv, float centerDepth, vec3 centerViewGeoN
 }
 
 void main() {
+#ifndef DIMENSION_NETHER
+    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                       float(shadowMapResolution));
+    mat4 shadowInv = stableShadowInverse(shadowModelView, shadowView, shadowModelViewInverse);
+#endif
     float depth = texture(depthtex0, texcoord).r;
     vec4 normData = texture(colortex1, texcoord);
     vec4 matLight = texture(colortex2, texcoord);
@@ -185,6 +191,7 @@ void main() {
     float blockLight  = matLight.r;
     float skyLight    = matLight.g;
     int   matId       = int(floor(matLight.b * 255.0 + 0.5));
+    if (matId == MAT_PLAYER) matId = MAT_ENTITY; // Keep normal entity lighting.
     bool  isHand      = (matId == MAT_HAND) || isHandDepth(depth);
 
 #if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
@@ -193,7 +200,8 @@ void main() {
     float vanillaAO   = mix(0.24, 1.0, matLight.a);
 #endif
 
-    vec3 viewPos  = screenToView(vec3(texcoord, depth), gbufferProjectionInverse);
+    vec2 jitterUV = isHand ? vec2(0.0) : rasterJitterUV(frameCounter, textureSize(depthtex0, 0));
+    vec3 viewPos  = screenToView(vec3(texcoord - jitterUV, depth), gbufferProjectionInverse);
     vec3 feetPos  = viewToFeet(viewPos, gbufferModelViewInverse);
     vec3 worldPos = feetPos + cameraPosition;
     float viewDist = length(feetPos);
@@ -273,18 +281,28 @@ void main() {
     // --------------------------------------------------------------------------
     // 3. Direct Sun / Moon / End Eclipse Lighting & Nether Volcanic Relief
     // --------------------------------------------------------------------------
+    float shadowMask = 1.0;
     vec3 directLight = vec3(0.0);
 #ifndef DIMENSION_NETHER
-    float isUnderWater = 0.0;
     vec3 shadowTrans = vec3(1.0);
     if (!isHand) {
+        float playerOcclusion;
         shadowTrans = sampleShadowMap(
-            shadowtex0, shadowtex1, shadowcolor0,
+            shadowtex0, shadowtex1, shadowcolor0, shadowcolor1,
             feetPos, worldGeoN, atm.lightDir,
-            shadowModelView, shadowProjection,
-            dither, frameTimeCounter, cameraPosition,
-            isUnderWater
+            shadowView, shadowProjection,
+            frameTimeCounter, cameraPosition, true, playerOcclusion
         );
+        shadowMask = 1.0 - playerOcclusion;
+        // Near alpha carries player visibility. Values in [2,3] transport
+        // distant visibility through deferred2 until composite saves it.
+        float historyWeight = distantShadowWeight(feetPos, shadowView, shadowProjection);
+        if (historyWeight > 0.0 && shadowTrans.r == shadowTrans.g && shadowTrans.g == shadowTrans.b) {
+            float vis = resolveObjectShadow(shadowTrans.r, feetPos, cameraPosition - previousCameraPosition,
+                                            1.0, historyWeight, frameCounter);
+            shadowTrans = vec3(vis);
+            shadowMask = 2.0 + vis;
+        }
         if (matId != MAT_FOLIAGE && matId != MAT_LEAVES) {
             shadowTrans *= mix(1.0, aoContact.g, 0.82);
         }
@@ -423,8 +441,8 @@ void main() {
         vec3 rsmIrrad = evaluateRSMDiffuseGI(
             shadowtex1, shadowcolor0, shadowcolor1,
             feetPos, worldSurfN, atm.lightDir, atm.directColor,
-            shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse,
-            dither
+            shadowView, shadowProjection, shadowProjectionInverse, shadowInv,
+            matId == MAT_SNOW ? 0.5 : dither
         );
         // Modulate slightly by outdoor/room skylight proximity so sealed deep caves don't falsely receive sun bounce
         float rsmGate = smoothstep(0.02, 0.35, skyLight);
@@ -585,7 +603,7 @@ void main() {
     totalRadiance *= (1.0 - darknessFactor * 0.75);
 
     vec3 updatedViewN = worldDirToView(worldSurfN, gbufferModelView);
-    outHDRColor       = vec4(max(totalRadiance, vec3(0.0)), 1.0);
+    outHDRColor       = vec4(max(totalRadiance, vec3(0.0)), shadowMask);
     outUpdatedNormals = vec4(encodeNormal(updatedViewN), normData.zw);
     outUpdatedPBR     = vec4(mat.smoothness, mat.f0, pbrRaw.b, mat.emission);
     outAlbedoAO       = vec4(max(mat.albedo, vec3(0.0)), combinedAO);

@@ -38,8 +38,8 @@ void main() {
 
     float emission = 0.0;
     float smoothness = 0.24;
-    int matId = MAT_ENTITY;
     int entId = int(floor(vEntId + 0.5));
+    int matId = entId == ENTITY_PLAYER ? MAT_PLAYER : MAT_ENTITY;
     if (entId == 101) {
         // Combine luminance & peak channel so red-orange Magma Cubes, Blazes, Warden veins & Dragon Fireballs glow vividly
         float radiantEnergy = max(luminance(color.rgb), maxOf(color.rgb) * 0.78);

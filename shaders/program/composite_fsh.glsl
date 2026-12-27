@@ -9,6 +9,8 @@
 #include "/lib/util/space.glsl"
 #include "/lib/atmosphere/sky.glsl"
 #include "/lib/lighting/pbr.glsl"
+#include "/lib/lighting/shadows.glsl"
+#include "/lib/lighting/shadow_history.glsl"
 #include "/lib/water/water.glsl"
 #ifndef DIMENSION_NETHER
 #include "/lib/atmosphere/clouds.glsl"
@@ -16,6 +18,7 @@
 #endif
 
 uniform sampler2D colortex0;
+uniform sampler2D colortex2;
 uniform sampler2D colortex5;
 uniform sampler2D colortex6;
 uniform sampler2D colortex7;
@@ -53,45 +56,34 @@ uniform int isEyeInWater;
 in vec2 texcoord;
 
 layout(location = 0) out vec4 outColor;
-
-// Quick dithered single-tap shadow check with smooth shadowDistance fade
-float sampleWaterShadow(vec3 feetPos, vec3 geoN, float dither) {
-#ifdef DIMENSION_NETHER
-    return 0.0;
-#else
-    float distSq = dot(feetPos.xz, feetPos.xz);
-    float fadeStart = shadowDistance * 0.82;
-    float distFade = 1.0 - smoothstep(fadeStart * fadeStart, shadowDistance * shadowDistance, distSq);
-    if (distFade <= 0.001) return 1.0;
-
-    float distortFactor = 1.0;
-    vec3 sc = feetToShadowScreen(feetPos + geoN * 0.14, shadowModelView, shadowProjection, distortFactor);
-    if (sc.x <= 0.002 || sc.x >= 0.998 || sc.y <= 0.002 || sc.y >= 0.998 || sc.z <= 0.0001 || sc.z >= 0.9999) {
-        return 1.0;
-    }
-    float invRes = 1.0 / float(shadowMapResolution);
-    vec2 jitter = vogelDiskSample(0, 4, dither * TAU) * (invRes * 0.9 / max(distortFactor, 0.20));
-    float d = texture(shadowtex1, clamp(sc.xy + jitter, vec2(0.001), vec2(0.999))).r;
-    float lit = sc.z - 0.00045 * max(distortFactor, 0.15) <= d ? 1.0 : 0.0;
-    return mix(1.0, lit, distFade);
-#endif
-}
+layout(location = 1) out vec2 outShadowHistory;
 
 void main() {
-    vec3 bgColor   = texture(colortex0, texcoord).rgb;
+#ifndef DIMENSION_NETHER
+    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                       float(shadowMapResolution));
+    mat4 shadowInv = stableShadowInverse(shadowModelView, shadowView, shadowModelViewInverse);
+#endif
+    vec4 background = texture(colortex0, texcoord);
+    vec3 bgColor = background.rgb;
     vec4 transData = texture(colortex7, texcoord);
 
-    // No translucent geometry at this pixel -> pass straight through
-    if (transData.a < 0.5) {
-        outColor = vec4(bgColor, 1.0);
+    outShadowHistory = vec2(0.0);
+    if (transData.a < 0.5 && background.a <= 1.0) {
+        outColor = background;
         return;
     }
-
     float frontDepth = texture(depthtex0, texcoord).r;
-    float backDepth  = texture(depthtex1, texcoord).r;
-    // Never composite translucent world geometry over first-person hand!
-    if (isHandDepth(frontDepth) || frontDepth >= backDepth - 1e-6) {
-        outColor = vec4(bgColor, 1.0);
+    float backDepth = texture(depthtex1, texcoord).r;
+    // Save only the visible receiver. The sky, hand and near field do not
+    // need history. Restore the player mask before fog and TAA.
+    if (transData.a < 0.5 || isHandDepth(frontDepth) || frontDepth >= backDepth - 1e-6) {
+        if (background.a >= 2.0 && backDepth < 1.0 && !isHandDepth(frontDepth)) {
+            float viewZ = screenToView(vec3(texcoord, backDepth), gbufferProjectionInverse).z;
+            outShadowHistory = vec2(background.a - 2.0, -viewZ);
+        }
+        background.a = min(background.a, 1.0);
+        outColor = background;
         return;
     }
 
@@ -102,8 +94,9 @@ void main() {
     float skyLight   = transData.g;
     int   matId      = int(floor(transData.b * 255.0 + 0.5));
 
-    vec3 frontView = screenToView(vec3(texcoord, frontDepth), gbufferProjectionInverse);
-    vec3 backView  = screenToView(vec3(texcoord, backDepth), gbufferProjectionInverse);
+    vec2 jitterUV = rasterJitterUV(frameCounter, textureSize(depthtex0, 0));
+    vec3 frontView = screenToView(vec3(texcoord - jitterUV, frontDepth), gbufferProjectionInverse);
+    vec3 backView  = screenToView(vec3(texcoord - jitterUV, backDepth), gbufferProjectionInverse);
     vec3 frontFeet = viewToFeet(frontView, gbufferModelViewInverse);
     vec3 backFeet  = viewToFeet(backView, gbufferModelViewInverse);
     vec3 worldPos  = frontFeet + cameraPosition;
@@ -116,7 +109,7 @@ void main() {
 
     vec3 viewDir  = safeNormalize(frontView);
     vec3 worldV   = safeNormalize(-frontFeet);
-    float dither  = ignTemporal(gl_FragCoord.xy, frameCounter);
+    float ssrWeight = screenReflectionWeight(viewDist);
 
 #ifdef DIMENSION_END
     vec3 endShadowVec = dot(shadowLightPosition, shadowLightPosition) > 0.01 ? shadowLightPosition : sunPosition;
@@ -127,8 +120,6 @@ void main() {
     vec3 moonDir = viewDirToWorld(safeNormalize(moonPosition), gbufferModelViewInverse);
     AtmosphereParams atm = computeAtmosphereParams(sunDir, moonDir, rainStrength, thunderStrength);
     atm = applyNetherBiomeMood(atm, fogColor);
-
-    float shadowVis = sampleWaterShadow(frontFeet, worldGeoN, dither);
 
 #ifdef DIMENSION_NETHER
     float skyVis    = 1.0;
@@ -143,6 +134,22 @@ void main() {
     float directVis = skyVis;
     float ambScale  = 1.0;
 #endif
+
+    float shadowVis = 1.0;
+    float playerOcclusion = 0.0;
+#ifndef DIMENSION_NETHER
+    if (directVis > 0.0) {
+        shadowVis = sampleTranslucentShadow(shadowtex1, shadowcolor1, frontFeet, worldGeoN,
+                                            shadowView, shadowProjection, playerOcclusion);
+    }
+    float historyWeight = distantShadowWeight(frontFeet, shadowView, shadowProjection);
+    if (historyWeight > 0.0 && directVis > 0.0) {
+        shadowVis = resolveObjectShadow(shadowVis, frontFeet, cameraPosition - previousCameraPosition,
+                                        -1.0, historyWeight, frameCounter);
+        outShadowHistory = vec2(shadowVis, frontView.z);
+    }
+#endif
+    float playerVis = 1.0 - playerOcclusion;
 
     // --------------------------------------------------------------------------
     // 1. Physical Biome-Aware Water Shading (Beer-Lambert + Refraction + Hybrid RT/SSR)
@@ -183,7 +190,7 @@ void main() {
             if (candBackDepth > frontDepth + 0.0001 && candBackDepth < 0.9998 && !isHandDepth(candBackDepth)
                 && candTrans.a > 0.5 && candMatId == MAT_WATER) {
                 refractUV = candidateUV;
-                vec3 refrBackView = screenToView(vec3(refractUV, candBackDepth), gbufferProjectionInverse);
+                vec3 refrBackView = screenToView(vec3(refractUV - jitterUV, candBackDepth), gbufferProjectionInverse);
                 waterThickness = max(length(refrBackView - frontView), 0.02);
             }
         }
@@ -219,7 +226,10 @@ void main() {
 
         vec4 ssr = vec4(0.0);
 #ifdef SSR_REFLECTIONS
-        ssr = traceSSR(colortex0, depthtex1, frontView, vGeoN, viewRefl, gbufferProjection, gbufferProjectionInverse, dither);
+        if (ssrWeight > 0.0) {
+            ssr = traceSSR(colortex0, depthtex1, colortex2, frontView, vGeoN, viewRefl, gbufferProjection, gbufferProjectionInverse, jitterUV);
+            ssr.a *= ssrWeight;
+        }
 #endif
 
         vec3 reflection;
@@ -234,7 +244,7 @@ void main() {
                 worldRT = traceWorldShadowReflection(
                     shadowtex1, shadowcolor0, shadowcolor1,
                     frontFeet, wGeoN, worldRefl, atm,
-                    shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, dither
+                    shadowView, shadowProjection, shadowProjectionInverse, shadowInv, viewDist
                 );
 #endif
 #endif
@@ -242,8 +252,8 @@ void main() {
                 if (worldRT.a < 0.995) {
                     skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, true) * skyVis;
 #ifndef DIMENSION_NETHER
-                    if (worldRefl.y > 0.015 && skyVis > 0.08) {
-                        vec4 reflClouds = renderFastCloudReflection(worldRefl, worldPos, atm, frameTimeCounter);
+                    if (ssrWeight > 0.0 && worldRefl.y > 0.015 && skyVis > 0.08) {
+                        vec4 reflClouds = renderFastCloudReflection(worldRefl, worldPos, atm, frameTimeCounter) * ssrWeight;
                         skyRefl = skyRefl * (1.0 - reflClouds.a) + reflClouds.rgb * skyVis;
                     }
 #endif
@@ -302,7 +312,7 @@ void main() {
         }
 #endif
 
-        outColor = vec4(max(waterCol, vec3(0.0)), 1.0);
+        outColor = vec4(max(waterCol, vec3(0.0)), playerVis);
         return;
     }
 
@@ -349,15 +359,22 @@ void main() {
     // Deep Swirling Multi-Octave Dimensional Nether Portal Vortex
     bool isPortal = (matId == MAT_EMISSIVE_MAGIC);
     if (isPortal) {
-        vec2 pUV = (abs(worldGeoN.x) > 0.5 ? worldPos.zy : worldPos.xy) * 0.85;
-        float pt = mod(frameTimeCounter, 3600.0) * 0.75;
-        float warp1 = fbm2D(pUV * 1.45 + vec2(pt * 0.45, -pt * 0.65), 3);
-        float warp2 = fbm2D(pUV * 2.75 + vec2(warp1 * 1.35 - pt * 0.55, warp1 * 1.15 + pt * 0.40), 3);
-        float ribbon = safePow(saturate(1.0 - abs(warp2 * 2.0 - 1.0)), 2.8);
-        float energy = smoothstep(0.28, 0.86, warp1 * 0.55 + warp2 * 0.45);
-        float pulse  = 0.88 + 0.14 * sin(pt * 3.8 + warp1 * 6.0);
+        vec3 localPos = mod(cameraPosition, 256.0) + frontFeet;
+        vec2 uv = abs(worldGeoN.x) > 0.5 ? localPos.zy : localPos.xy;
+        float pt = frameTimeCounter;
+        vec2 flow = vec2(gradientNoise2D(uv + vec2(0.09, -0.16) * pt),
+                         gradientNoise2D(uv + vec2(42.3, 7.1) - vec2(0.13, 0.08) * pt));
+        // Integer octave transforms preserve the lattice period across origin shifts.
+        vec2 q = uv + flow * 0.32 + vec2(0.04, -0.21) * pt;
+        float mist = gradientNoise2D(q + 13.7);
+        float plume = gradientNoise2D(mat2(2,-1,1,2) * q + 57.2);
+        float dust = gradientNoise2D(mat2(3,4,-4,3) * q - 21.4);
+        float field = mist + plume * 0.48 + dust * 0.20;
+        float energy = smoothstep(-0.46, 0.49, field);
+        float core = smoothstep(0.12, 0.62, field);
+        float pulse = 0.94 + 0.06 * sin(pt * 1.6);
 
-        vec2 pRefract = clamp(texcoord + vec2(warp1 - 0.5, warp2 - 0.5) * 0.018, vec2(0.002), vec2(0.998));
+        vec2 pRefract = clamp(texcoord + flow * 0.009, vec2(0.002), vec2(0.998));
         float pBackD = texture(depthtex1, pRefract).r;
         if (pBackD > frontDepth + 0.0001 && !isHandDepth(pBackD)) {
             transmitted = texture(colortex0, pRefract).rgb * vec3(0.72, 0.42, 0.95);
@@ -365,9 +382,9 @@ void main() {
 
         vec3 deepVoid   = vec3(0.055, 0.008, 0.16);
         vec3 vortexGlow = mix(vec3(0.42, 0.06, 0.88), vec3(1.15, 0.22, 1.35), energy);
-        vec3 plasmaCore = vec3(1.45, 0.52, 1.75) * ribbon;
+        vec3 plasmaCore = vec3(1.45, 0.52, 1.75) * core;
         vec3 portalCol  = mix(deepVoid, vortexGlow, energy * 0.82) + plasmaCore * 1.35;
-        float texDetail = mix(0.65, 1.35, saturate(maxOf(tint) * 1.2));
+        float texDetail = mix(0.88, 1.10, saturate(maxOf(tint) * 1.2));
         surfaceCol = portalCol * texDetail * pulse * (1.85 * EMISSIVE_INTENSITY);
     }
 
@@ -379,7 +396,10 @@ void main() {
     vec3 worldRefl = viewDirToWorld(viewRefl, gbufferModelViewInverse);
     vec4 ssr = vec4(0.0);
 #ifdef SSR_REFLECTIONS
-    ssr = traceSSR(colortex0, depthtex1, frontView, vGeoN, viewRefl, gbufferProjection, gbufferProjectionInverse, dither);
+    if (ssrWeight > 0.0) {
+        ssr = traceSSR(colortex0, depthtex1, colortex2, frontView, vGeoN, viewRefl, gbufferProjection, gbufferProjectionInverse, jitterUV);
+        ssr.a *= ssrWeight;
+    }
 #endif
 
     vec3 envRefl = vec3(0.0);
@@ -390,7 +410,7 @@ void main() {
         worldRT = traceWorldShadowReflection(
             shadowtex1, shadowcolor0, shadowcolor1,
             frontFeet, wGeoN, worldRefl, atm,
-            shadowModelView, shadowProjection, shadowProjectionInverse, shadowModelViewInverse, dither
+            shadowView, shadowProjection, shadowProjectionInverse, shadowInv, viewDist
         );
 #endif
 #endif
@@ -423,5 +443,5 @@ void main() {
     vec3 baseBlend = mix(transmitted, surfaceCol, isPortal ? max(opacity, 0.78) : opacity * 0.85);
     vec3 finalCol = mix(baseBlend, refl, saturate(fresnel * (isPortal ? 0.16 : 0.72))) + specCol;
 
-    outColor = vec4(max(finalCol, vec3(0.0)), 1.0);
+    outColor = vec4(max(finalCol, vec3(0.0)), playerVis);
 }
