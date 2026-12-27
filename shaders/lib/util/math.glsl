@@ -146,8 +146,8 @@ vec3 hash33(vec3 p3) {
     return fract((p3.xxy + p3.yxx) * p3.zyx);
 }
 
-// Mathematically seam-free 2x2x2 3D cellular Worley puff field (jitter 0.68 < sqrt(3) - 1 = 0.732).
-// Returns smooth parabolic dome peaks (1.0) separated by sharp concave crevices (0.0) for cumulus sculpting.
+// Omitted Worley centres are at least 1.0 - 0.34 away. Fade out before that boundary.
+// Compact domes keep the eight-cell search continuous.
 float worley3DFast(vec3 p) {
     vec3 base = floor(p - 0.5);
     vec3 f = p - base; // guaranteed in [0.5, 1.5)
@@ -162,7 +162,34 @@ float worley3DFast(vec3 p) {
             }
         }
     }
-    return saturate(1.0 - minDist2 * 0.95);
+    return 1.0 - smoothstep(0.0, 0.4356, minDist2);
+}
+
+// Periodic gradient noise. Wrap lattice corners separately so crossing the
+// camera's 256-block origin leaves both the field and its derivatives intact.
+vec2 periodicGradient(vec2 cell) {
+    vec2 g = hash22(mod(cell, 256.0) + vec2(19.0, 73.0)) * 2.0 - 1.0;
+    return g * inversesqrt(max(dot(g, g), 1e-6));
+}
+
+// Value in x, analytic derivatives in yz. Scalar callers can discard the slope.
+vec3 gradientNoiseWithSlope(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 a = periodicGradient(i);
+    vec2 b = periodicGradient(i + vec2(1,0));
+    vec2 c = periodicGradient(i + vec2(0,1));
+    vec2 d = periodicGradient(i + 1.0);
+    vec4 h = vec4(dot(a,f), dot(b,f-vec2(1,0)), dot(c,f-vec2(0,1)), dot(d,f-1.0));
+    vec2 u = f*f*f * (f * (6.0*f - 15.0) + 10.0);
+    vec2 du = 30.0 * f*f * (f-1.0)*(f-1.0);
+    vec2 rows = mix(h.xz, h.yw, u.x);
+    vec2 slope = mix(mix(a,b,u.x), mix(c,d,u.x), u.y)
+               + du * vec2(mix(h.y-h.x, h.w-h.z, u.y), rows.y-rows.x);
+    return vec3(mix(rows.x, rows.y, u.y), slope);
+}
+
+float gradientNoise2D(vec2 p) {
+    return gradientNoiseWithSlope(p).x;
 }
 
 float valueNoise2D(vec2 p) {

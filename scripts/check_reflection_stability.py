@@ -1,0 +1,441 @@
+"""Optional offscreen regression checks. Run with Python, ModernGL and EGL.
+
+Rasterized player and terrain edges exercise deceleration and grid alignment.
+Static rows then isolate frame-dependent shadow and reflection sampling.
+"""
+from array import array
+from pathlib import Path
+
+import moderngl
+
+from validate_and_package import preprocess
+
+ROOT = Path(__file__).resolve().parents[1] / "shaders"
+VERTEX = """#version 330
+void main() {
+    vec2 p = vec2(gl_VertexID == 1 ? 3 : -1, gl_VertexID == 2 ? 3 : -1);
+    gl_Position = vec4(p, 0, 1);
+}
+"""
+WIDTH, FRAMES = 160, 64
+
+
+def check_player_slide(ctx, quality):
+    """Rasterize an oblique edge, then run all three receiver paths without TAA."""
+    size = (1024, 2048, 2048, 4096)[quality]
+    distance = (96, 128, 160, 192)[quality]
+    matrices = """
+uniform vec2 motion;
+uniform float scale;
+uniform bool player, alignGrid;
+mat4 mv = mat4(1,0,0,0, 0,0,1,0, 0,-1,0,0, motion,0,1);
+mat4 sp = mat4(scale,0,0,0, 0,scale,0,0, 0,0,-1./256.,0, 0,0,0,1);
+"""
+    cast = ctx.program(
+        vertex_shader="#version 330\n" + preprocess(str(ROOT / "lib/util/space.glsl")) + matrices + """
+uniform float resolution;
+void main() {
+    float y = gl_VertexID < 2 ? -0.65 : 0.65;
+    float x = gl_VertexID % 2 == 0 ? -0.7 : 0.013 + 0.31*y;
+    vec3 p = vec3(x, 0, -y);
+    if (!player) p.xz -= motion * vec2(1., -1.);
+    gl_Position = projectShadowCaster(sp * mv * vec4(p, 1.), p, mv, sp,
+                                      vec2(resolution), player && alignGrid);
+}
+""", fragment_shader="""#version 330
+uniform bool player, alignGrid;
+out vec4 result;
+void main() { result = vec4(gl_FragCoord.z, 0., 1., (player && alignGrid) ? 0. : 1.); }
+""")
+    source = preprocess(str(ROOT / "lib/lighting/shadows.glsl"))
+    source = source.replace("#define SHADOW_QUALITY 2", f"#define SHADOW_QUALITY {quality}")
+    receive = ctx.program(vertex_shader=VERTEX, fragment_shader="#version 330\n" + source + matrices + """
+uniform sampler2D shadow;
+out vec4 result;
+void main() {
+    float y = (gl_FragCoord.y / 8.0 - 0.5) * 0.4;
+    float x = (gl_FragCoord.x / 160.0 - 0.5) * 0.32 + 0.013 + 0.31*y;
+    // Test a flat receiver and a tilted one at shorter contact distance.
+    vec3 p = vec3(x, y < 0. ? -1. : -0.55 + x*0.5, -y);
+    vec3 normal = normalize(vec3(y < 0. ? 0. : -0.5, 1., 0.));
+    if (!player) p.xz -= motion * vec2(1., -1.);
+    vec3 up = vec3(0,1,0);
+    float a, c;
+    float opaque = sampleShadowMap(shadow,shadow,shadow,shadow,p,normal,up,mv,sp,
+                                 0.,vec3(0),true,a).r;
+    float glass = sampleTranslucentShadow(shadow,shadow,p,normal,mv,sp,c);
+    float expected = (player && alignGrid) ? 1.-glass : 0.;
+    result = vec4(opaque, glass, abs(a-c), abs(c-expected));
+}
+""")
+    caster = ctx.vertex_array(cast, [])
+    receiver = ctx.vertex_array(receive, [])
+    # Only the centre of the map is accessed. Pack depth and caster flag together.
+    tex = ctx.texture((size, size), 4, dtype="f2")
+    tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+    shadow = ctx.framebuffer([tex])
+    target = ctx.simple_framebuffer((WIDTH, 8), dtype="f4")
+    cast["resolution"].value = size
+    for program in (cast, receive):
+        program["scale"].value = 1.0 / distance
+    for label, player, align in (("control", True, False), ("player", True, True), ("terrain", False, True)):
+        # Control uses the same moving geometry with both corrections disabled.
+        cast["alignGrid"].value = receive["alignGrid"].value = align
+        cast["player"].value = receive["player"].value = player
+        peak = [0.0] * 2
+        for frame in range(112):
+            # Cross a shadow interval in both axes and decelerate to rest.
+            t = 1 - max(0, 1 - frame / 100)**3
+            motion = ((1.85 + 0.68*t) % 2 - 1, (0.15 - 0.59*t) % 2 - 1)
+            cast["motion"].value = receive["motion"].value = motion
+            shadow.use()
+            shadow.clear(1, 1, 1, 1, viewport=(size//2-128, size//2-128, 256, 256))
+            if frame < 111:
+                caster.render(mode=moderngl.TRIANGLE_STRIP, vertices=4)
+            target.use()
+            tex.use(0)
+            receiver.render(vertices=3)
+            data = array("f", target.read(components=4, dtype="f4"))
+            assert max(data[2::4] + data[3::4]) < 1e-5, "player mask does not match visibility"
+            if frame == 111:
+                assert all(min(data[i::4]) > 0.999 for i in range(2)), "stale player shadow"
+                break
+            for i in range(2):
+                assert min(data[i::4]) < 0.01 and max(data[i::4]) > 0.99, "missing shadow edge"
+                if frame:
+                    jump = max(abs(a - b) for a, b in zip(data[i::4], prev[i::4]))
+                    peak[i] = max(peak[i], jump)
+            prev = data
+        print(f"Q{quality} {label} peak jumps (opaque, translucent):", *(f"{v:.5f}" for v in peak))
+        if label == "control":
+            assert min(peak) > 0.02, "control failed to reproduce shadow jumps"
+        else:
+            assert max(peak) < 0.002, f"{label} shadow moved relative to its caster"
+    shadow.release()
+    tex.release()
+
+
+def check_world_shadows(ctx):
+    """Track a fixed caster across real camera travel, including Iris recentering."""
+    size, distance = 2048, 160
+    matrices = """
+uniform vec3 camera;
+uniform vec2 localCenter;
+uniform float resolution, scale;
+// A rotated light grid makes a 2-block interval a fractional texel displacement.
+mat4 rotation = mat4(.8,.6,0,0, 0,0,1,0, .6,-.8,0,0, 0,0,0,1);
+mat4 sp = mat4(scale,0,0,0, 0,scale,0,0, 0,0,-1./256.,0, 0,0,0,1);
+mat4 view() {
+    mat4 mv = rotation;
+    mv[3].xyz = mat3(mv) * (mod(camera, 2.) - 1.);
+    return stableShadowView(mv, sp, camera, resolution);
+}
+vec3 point(vec2 offset, float height) {
+    return vec3(localCenter.x,height,localCenter.y) + transpose(mat3(rotation))*vec3(offset,0.);
+}
+"""
+    cast = ctx.program(vertex_shader="#version 330\n" + preprocess(str(ROOT / "lib/util/space.glsl")) + matrices + """
+out vec2 local;
+void main() {
+    local = vec2(gl_VertexID%2 == 0 ? -0.8 : 0.012, gl_VertexID<2 ? -0.6 : 0.6);
+    vec3 p = point(vec2(local.x + 0.31*local.y,local.y), 0.);
+    mat4 mv = view();
+    gl_Position = projectShadowCaster(sp * mv * vec4(p,1), p, mv, sp, vec2(resolution), false);
+}
+""", fragment_shader="""#version 330
+in vec2 local;
+out vec4 result;
+float leaf(vec2 p) {
+    return (p.y < 0. && length(fract(p * 8.) - 0.5) < 0.29) ? 0. : 1.;
+}
+void main() {
+    vec2 u = .25*(dFdx(local)+dFdy(local)), v = .25*(dFdx(local)-dFdy(local));
+    float coverage = .25*(leaf(local+u)+leaf(local-u)+leaf(local+v)+leaf(local-v));
+    if (coverage == 0.) discard;
+    result = vec4(gl_FragCoord.z, 0., 1., 0.5 + 0.5*coverage);
+}
+""")
+    src = preprocess(str(ROOT / "lib/lighting/shadows.glsl"))
+    # The test follows the same world points across frames, without TAA.
+    src = src.replace("#define TAA_ENABLED", "// no jitter")
+    src += preprocess(str(ROOT / "lib/lighting/shadow_history.glsl"))
+    receive = ctx.program(vertex_shader=VERTEX, fragment_shader="#version 330\n" + src + matrices + """
+uniform sampler2D shadow;
+uniform float layer;
+layout(location=0) out vec4 result;
+layout(location=1) out vec2 saved;
+void main() {
+    vec2 local = (gl_FragCoord.xy / vec2(96,12) - .5) * vec2(.48,.48);
+    vec3 p = point(vec2(local.x + 0.31*local.y,local.y), -1.);
+    mat4 mv = view();
+    vec3 up = vec3(0,1,0);
+    float a, c;
+    float opaque = sampleShadowMap(shadow,shadow,shadow,shadow,p,up,up,mv,sp,
+                                 0.,camera,true,a).r;
+    float glass = sampleTranslucentShadow(shadow,shadow,p,up,mv,sp,c);
+    float weight = distantShadowWeight(p,mv,sp);
+    float raw = layer > 0. ? opaque : glass;
+    float vis = resolveObjectShadow(raw,p,camera-previousCameraPosition,layer,weight,0);
+    float wrongLayer = resolveObjectShadow(raw,p,camera-previousCameraPosition,-layer,weight,0);
+    result = vec4(opaque,glass,vis,a+c+abs(wrongLayer-raw));
+    saved = vec2(vis,layer*36.);
+
+}
+""")
+    caster = ctx.vertex_array(cast, [])
+    receiver = ctx.vertex_array(receive, [])
+    tex = ctx.texture((size, size), 4, dtype="f2")
+    tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+    shadow = ctx.framebuffer([tex])
+    targets = [ctx.framebuffer([ctx.texture((96, 12), 4, dtype="f4"),
+                                ctx.texture((96, 12), 2, dtype="f2")]) for _ in range(2)]
+    receive["colortex8"].value = 1
+    # Invert the shear of the test strip when projecting previous view positions.
+    receive["gbufferPreviousProjection"].write(array("f", [
+        1/.24,0,0,0, -.31/.24,1/.24,0,0, 0,0,1,0, 0,0,0,1]))
+    for prog in (cast, receive):
+        prog["scale"].value = 1 / distance
+        if "resolution" in prog:
+            prog["resolution"].value = size
+    for dist, layer in ((1,1), (3,1), (5,1), (9,1), (24,1), (36,1), (36,-1)):
+        peaks = [0.] * 3
+        receive["layer"].value = layer
+        targets[0].clear()
+        start = 64. if dist == 9 else 14.
+        for frame in range(36):
+            # Camera is continuous, the light matrix wraps by two blocks.
+            travel = (frame-16.4)*.037
+            old = (max(frame-1, 0)-16.4)*.037
+            receive["previousCameraPosition"].value = (start+old, 65., -4.-old*.35)
+            x, z = dist-old, .25+old*.35
+            receive["gbufferPreviousModelView"].write(array("f", [
+                .8,.6,0,0, 0,0,1,0, .6,-.8,0,0, -.8*x-.6*z,-.6*x+.8*z,-35,1]))
+            for prog in (cast, receive):
+                prog["camera"].value = (start+travel, 65., -4.-travel*.35)
+                prog["localCenter"].value = (dist-travel, 0.25+travel*.35)
+            shadow.use()
+            shadow.clear(1., 1., 1., 1.)
+            caster.render(mode=moderngl.TRIANGLE_STRIP, vertices=4)
+            targets[frame%2].color_attachments[1].use(1)
+            target = targets[1-frame%2]
+            target.use()
+            tex.use(0)
+            receiver.render(vertices=3)
+            data = array("f", target.read(components=4, dtype="f4"))
+            assert max(data[3::4]) == 0, "player mask or layer rejection failed"
+            for i in range(3):
+                assert min(data[i::4]) < .3 and max(data[i::4]) > .9, "missing caster edge"
+                if frame:
+                    jump = max(abs(a-b) for a,b in zip(data[i::4], previous[i::4]))
+                    peaks[i] = max(peaks[i], jump)
+            previous = data
+        if dist < 25.:
+            assert max(peaks) < .002, f"object shadow jumped at a grid or filter boundary {peaks}"
+        else:
+            assert peaks[2] < .12 and peaks[2] < peaks[0]*.5, "unstable distant cutout"
+        print(f"world {dist:g}, layer {layer} (opaque, translucent, resolved):",
+              *(f"{v:.5f}" for v in peaks))
+    shadow.release()
+    tex.release()
+
+
+def check_leaf_coverage(ctx):
+    """Run the pack's actual shadow fragment shader across a moving alpha cutout."""
+    vert = VERTEX.replace("void main()", """
+uniform float phase;
+out vec2 texcoord, tileHalfSize, lmcoord;
+flat out vec2 midTexCoord;
+out vec4 glcolor;
+out vec3 vWorldNormal;
+flat out float vBlockId;
+void main()""").replace("gl_Position =", """
+    texcoord = p * 0.5 + 0.5 + vec2(phase,0.);
+    midTexCoord = tileHalfSize = vec2(0.5);
+    glcolor = vec4(1.);
+    lmcoord = vec2(0.);
+    vWorldNormal = vec3(0,1,0);
+    vBlockId = 10004.;
+    gl_Position =""")
+    frag = preprocess(str(ROOT / "shadow.fsh")).replace("330 compatibility", "330")
+    prog = ctx.program(vertex_shader=vert, fragment_shader=frag)
+    vao = ctx.vertex_array(prog, [])
+    atlas = ctx.texture((16,16), 4, (bytes([255]*4)*8 + bytes(4)*8)*16)
+    atlas.filter = (moderngl.NEAREST, moderngl.NEAREST)
+    atlas.use(0)
+    target = ctx.framebuffer([ctx.texture((16, 16), 4, dtype="f4") for _ in range(2)])
+    target.use()
+    coverage = []
+    for fraction in (0., .5, 1.):
+        prog["phase"].value = fraction/16
+        target.clear()
+        vao.render(vertices=3)
+        data = array("f", target.read(attachment=1,components=4,dtype="f4"))
+        coverage.append(max(0, 2*data[7*4+3]-1))
+    assert coverage == [1., .5, 0.], coverage
+    print("leaf cutout coverage: PASS", coverage)
+
+
+def check_transmission(ctx):
+    source = "#version 330\n" + preprocess(str(ROOT / "lib/lighting/shadows.glsl"))
+    prog = ctx.program(vertex_shader=VERTEX, fragment_shader=source + """
+uniform sampler2D allDepth, opaqueDepth, tint;
+out vec4 result;
+void main() {
+    mat4 mv = mat4(1,0,0,0, 0,0,1,0, 0,-1,0,0, 0,0,0,1);
+    mat4 sp = mat4(1./4.,0,0,0, 0,1./4.,0,0, 0,0,-1./256.,0, 0,0,0,1);
+    vec3 p = vec3(0,-1,0), up = vec3(0,1,0);
+    float mask;
+    vec3 ground = sampleShadowMap(allDepth,opaqueDepth,tint,tint,p,up,up,mv,sp,0.,vec3(0),true,mask);
+    float glass = sampleTranslucentShadow(opaqueDepth,tint,p,up,mv,sp,mask);
+    result = vec4(ground,glass);
+}
+""")
+    target = ctx.simple_framebuffer((1, 1), dtype="f4")
+    target.use()
+    vao = ctx.vertex_array(prog, [])
+    textures = []
+    for i, (name, pixel) in enumerate((("allDepth", [.5]), ("opaqueDepth", [1.]),
+                                       ("tint", [1., .2, .1, .6]))):
+        tex = ctx.texture((16, 16), len(pixel), array("f", pixel)*256, dtype="f4")
+        textures.append(tex)
+        tex.use(i)
+        prog[name].value = i
+    vao.render(vertices=3)
+    red, green, blue, glass = array("f", target.read(components=4, dtype="f4"))
+    assert red > .9 and red > green > blue > .0 and glass == 1., "glass transmission changed"
+    print("glass transmission: PASS")
+
+
+def check_projection(ctx):
+    source = "#version 330\n" + preprocess(str(ROOT / "lib/util/space.glsl"))
+    prog = ctx.program(vertex_shader=VERTEX, fragment_shader=source + """
+out vec4 result;
+void main() {
+    float r = gl_FragCoord.x / 4096.;
+    vec4 p = vec4(r * vec2(0.6,0.8),0.25,1.);
+    vec3 uvz = distortShadowClipPos(p).xyz * 0.5 + 0.5;
+    mat4 original = mat4(1.);
+    original[3].xyz = vec3(.32, -.87, .4);
+    mat4 proj = mat4(1./160.,0,0,0, 0,1./160.,0,0, 0,0,-1./256.,0, 0,0,0,1);
+    mat4 mv = stableShadowView(original,proj,vec3(63.6+r,65.,-64.),2048.);
+    mat4 inv = stableShadowInverse(original,mv,inverse(original));
+    vec3 q = vec3(2.,1.,-4.);
+    float f;
+    vec3 sc = feetToShadowScreen(q,mv,proj,f);
+    vec3 err = abs(shadowScreenToFeet(sc,inverse(proj),inv)-q);
+    result = vec4(max(abs(undistortShadowScreenToClip(uvz) - p.xyz), err*0.05), uvz.y);
+}
+""")
+    target = ctx.simple_framebuffer((4096, 1), dtype="f4")
+    target.use()
+    ctx.vertex_array(prog, []).render(vertices=3)
+    data = array("f", target.read(components=4, dtype="f4"))
+    assert max(max(data[i::4]) for i in range(3)) < 3e-6
+    assert all(a < b for a, b in zip(data[3::4], data[7::4]))
+    print("shadow projection: PASS (4096 radii)")
+
+
+def main():
+    ctx = moderngl.create_standalone_context(backend="egl", require=330)
+    check_projection(ctx)
+    check_leaf_coverage(ctx)
+    check_transmission(ctx)
+    check_world_shadows(ctx)
+    for quality in (2, 1, 3, 0):
+        check_player_slide(ctx, quality)
+    target = ctx.simple_framebuffer((WIDTH, FRAMES), dtype="f4")
+    target.use()
+    source = "#version 330\n" + "".join(preprocess(str(ROOT / path)) for path in (
+        "lib/lighting/shadows.glsl", "lib/water/water.glsl", "lib/lighting/raytrace.glsl"
+    ))
+    program = ctx.program(vertex_shader=VERTEX, fragment_shader=source + """
+uniform sampler2D shadowDepth, sceneDepth, material, surface;
+uniform bool testTranslucency;
+out vec4 result;
+void main() {
+    float u = gl_FragCoord.x / 160.0;
+    int frame = int(gl_FragCoord.y);
+    vec3 up = vec3(0,1,0);
+    mat4 mv = mat4(1,0,0,0, 0,0,1,0, 0,-1,0,0, 0,0,0,1);
+    mat4 sp = mat4(1./160.,0,0,0, 0,1./160.,0,0, 0,0,-1./256.,0, 0,0,0,1);
+    if (testTranslucency) {
+        // Match the default 2048 / 160 texel scale with our smaller test map.
+        sp[0][0] = sp[1][1] = 1./40.;
+        vec3 p = vec3((u-0.5)*0.24, -1., 0.);
+        float player;
+        float penumbra = sampleTranslucentShadow(shadowDepth, surface, p, up, mv, sp, player);
+        p.y = -0.06;
+        float contact = sampleTranslucentShadow(shadowDepth, surface, p, up, mv, sp, player);
+        result = vec4(penumbra, contact, 0., 1.);
+        return;
+    }
+    float player;
+    vec3 snow = sampleShadowMap(shadowDepth,shadowDepth,surface,surface,
+        vec3(u-0.5,-2,28),up,up,mv,sp,0.,vec3(0),true,player);
+
+    // Distant water looking at a plane 18 blocks behind the reflection origin.
+    float n = 0.05, f = 256.;
+    mat4 proj = mat4(1,0,0,0, 0,1,0,0, 0,0,-(f+n)/(f-n),-1, 0,0,-2.*f*n/(f-n),0);
+    vec3 pos = vec3(0,-u*19.,-48.);
+    vec4 ssr = traceSSR(surface,sceneDepth,material,pos,up,reflect(normalize(pos),up),
+                        proj,inverse(proj),rasterJitterUV(frame,textureSize(sceneDepth,0)));
+
+    // Downward ray toward an opaque floor on the low-depth side of the step.
+    AtmosphereParams atm = computeAtmosphereParams(up,-up,0.,0.);
+    vec4 rt = traceWorldShadowReflection(shadowDepth,surface,surface,vec3(-1,2,0),
+        -up,-up,atm,mv,sp,inverse(sp),transpose(mv),2.);
+    result = vec4(snow.r,ssr.a,rt.a,screenReflectionWeight(u*120.));
+}
+""")
+    vao = ctx.vertex_array(program, [])
+    size = 512
+    # Shadow depth 0.5 corresponds to the y=0 floor. The other half is open sky.
+    row = array("f", [0.5] * (size // 2) + [1.0] * (size // 2))
+    shadow = ctx.texture((size, size), 1, row * size, dtype="f4")
+    depth = (1 - 0.05 / 66) / (1 - 0.05 / 256)
+    scene = ctx.texture((size, size), 1, array("f", [depth]) * size**2, dtype="f4")
+    material = ctx.texture((size, size), 4)
+    surface = ctx.texture((size, size), 4)
+    for unit, (name, tex) in enumerate(zip(
+        ("shadowDepth", "sceneDepth", "material", "surface"), (shadow, scene, material, surface)
+    )):
+        tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+        tex.use(unit)
+        program[name].value = unit
+
+    surface.write(bytes([128, 255, 255, 255]) * size**2)
+    program["testTranslucency"].value = True
+    vao.render(vertices=3)
+    edges = array("f", target.read(components=4, dtype="f4"))
+    widths = []
+    for channel in (0, 1):
+        edge = edges[channel:WIDTH * 4:4]
+        assert edges[channel::4] == edge * FRAMES, "translucent shadow flicker"
+        assert edge[0] < 0.01 and edge[-1] > 0.99
+        assert all(a <= b + 1e-5 for a, b in zip(edge, edge[1:]))
+        widths.append(sum(0.1 < value < 0.9 for value in edge))
+    # Old 2x2 interpolation covered less than one texel (16 pixels here).
+    assert widths[0] > widths[1] > 16, f"unexpected shadow transition widths: {widths}"
+    print(f"translucent shadow: PASS ({FRAMES} frames, widths {widths})")
+    program["testTranslucency"].value = False
+
+    for label, mat_id, reflectable in (("entity", 15, True), ("player", 21, False)):
+        material.write(bytes([0, 0, mat_id, 255]) * size**2)
+        surface.write(bytes([128, 255, 255, 255 if reflectable else 0]) * size**2)
+        vao.render(vertices=3)
+        data = array("f", target.read(components=4, dtype="f4"))
+        first = data[:WIDTH * 4]
+        drift = max(abs(x - y) for x, y in zip(data, first * FRAMES))
+        assert drift < 1e-5, f"{label}: static frame changed by {drift}"
+        snow, ssr, rt, fade = (first[i::4] for i in range(4))
+        assert min(snow) < 0.1 and max(snow) > 0.9 and any(0.1 < s < 0.9 for s in snow)
+        assert fade[0] == 1 and fade[-1] == 0 and list(fade) == sorted(fade, reverse=True)
+        if reflectable:
+            assert min(ssr) > 0.9 and min(rt) > 0.8, "ordinary reflection missing"
+        else:
+            assert max(ssr) == max(rt) == 0, "player reflection leaked"
+        print(f"{label}: PASS ({FRAMES} frames)")
+
+
+if __name__ == "__main__":
+    main()

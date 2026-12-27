@@ -50,11 +50,13 @@ layout(location = 0) out vec4 outColor;
 // ------------------------------------------------------------------------------
 // World-Space Convective Thermal Heat-Shimmer Refraction (Fire, Soul Fire & Lava)
 // ------------------------------------------------------------------------------
-vec3 sampleHeatDistortedScene(vec2 uv, float centerDepth, bool isSky, bool isHand) {
+vec3 sampleHeatDistortedScene(vec2 uv, float centerDepth, bool isSky, bool isHand, out float playerVis) {
+    vec4 scene = texture(colortex0, uv);
+    playerVis = scene.a;
 #ifndef HEAT_DISTORTION
-    return texture(colortex0, uv).rgb;
+    return scene.rgb;
 #else
-    vec3 baseCol = texture(colortex0, uv).rgb;
+    vec3 baseCol = scene.rgb;
     if (isHand || isEyeInWater == 1 || isEyeInWater == 3) {
         return baseCol;
     }
@@ -239,7 +241,9 @@ void applyUnifiedVolumetricFog(
     float invFogSteps = 1.0 / float(fogSteps);
 
     // Precompute affine shadow-clip ray ONCE outside the loop (eliminates 2 mat4*vec4 per step!)
-    vec3 shadowClipOrigin = (shadowProjection * (shadowModelView * vec4(0.0, 0.0, 0.0, 1.0))).xyz;
+    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                       float(shadowMapResolution));
+    vec3 shadowClipOrigin = (shadowProjection * shadowView[3]).xyz;
     vec3 shadowClipDir    = mat3(shadowProjection) * (mat3(shadowModelView) * rayDirWorld);
 
     float cosTheta = dot(rayDirWorld, atm.lightDir);
@@ -402,7 +406,9 @@ vec3 computeVolumetricLight(
     float phase = dualPhaseHG(cosTheta, 0.74, 0.18, 0.28);
 
     // Precompute affine shadow-clip ray ONCE outside the loop
-    vec3 shadowClipOrigin = (shadowProjection * (shadowModelView * vec4(0.0, 0.0, 0.0, 1.0))).xyz;
+    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                       float(shadowMapResolution));
+    vec3 shadowClipOrigin = (shadowProjection * shadowView[3]).xyz;
     vec3 shadowClipDir    = mat3(shadowProjection) * (mat3(shadowModelView) * rayDirWorld);
 
     float eyeSky = float(eyeBrightnessSmooth.y) / 240.0;
@@ -476,7 +482,8 @@ void main() {
     float dither  = ignTemporal(gl_FragCoord.xy, frameCounter);
 
     // Fetch HDR scene with convective thermal heat shimmer near fire/lava
-    vec3 color = sampleHeatDistortedScene(texcoord, depth, isSky, isHand);
+    float playerVis;
+    vec3 color = sampleHeatDistortedScene(texcoord, depth, isSky, isHand, playerVis);
 
     vec3 sunDir  = viewDirToWorld(safeNormalize(sunPosition), gbufferModelViewInverse);
     vec3 moonDir = viewDirToWorld(safeNormalize(moonPosition), gbufferModelViewInverse);
@@ -575,5 +582,5 @@ void main() {
         color *= (1.0 - darkMask * 0.85);
     }
 
-    outColor = vec4(max(color, vec3(0.0)), 1.0);
+    outColor = vec4(max(color, vec3(0.0)), playerVis);
 }

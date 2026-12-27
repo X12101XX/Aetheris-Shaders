@@ -31,6 +31,7 @@ layout(location = 1) out vec4 outTransNormals;  // colortex6: encoded view wave 
 layout(location = 2) out vec4 outTransData;     // colortex7: blocklight, skylight, matId/255, mask=1.0
 
 void main() {
+    float footprint = max(length(dFdx(feetPosOut)), length(dFdy(feetPosOut)));
     int matId = int(floor(vMatId + 0.5));
     vec4 texSample = texture(gtexture, texcoord);
     if (matId != MAT_WATER && texSample.a < 0.02) {
@@ -39,7 +40,7 @@ void main() {
 
     vec3 viewGeoN  = safeNormalize(viewNormal);
     vec3 worldGeoN = viewDirToWorld(viewGeoN, gbufferModelViewInverse);
-    vec3 worldPos  = feetPosOut + cameraPosition;
+    vec3 worldPos  = feetPosOut + mod(cameraPosition, WATER_PERIOD);
     float viewDist = length(feetPosOut);
 
     vec3 viewSurfN = viewGeoN;
@@ -55,7 +56,7 @@ void main() {
         float coldChop  = smoothstep(0.42, 0.22, glcolor.g) * smoothstep(0.68, 0.86, glcolor.b) * (1.0 - swampCalm);
         biomeWaveScale  = mix(1.0, 0.62, swampCalm) * mix(1.0, 1.16, coldChop);
 #endif
-        vec3 worldWaveN = computeWaterNormal(worldPos, worldGeoN, frameTimeCounter, rainStrength, viewDist, biomeWaveScale);
+        vec3 worldWaveN = computeWaterNormal(worldPos, worldGeoN, frameTimeCounter, rainStrength, viewDist, biomeWaveScale, footprint);
         viewSurfN = worldDirToView(worldWaveN, gbufferModelView);
         // Pass pure sRGB biome water colormap cleanly to composite_fsh for exact biome optics!
         linearTint = clamp(glcolor.rgb, vec3(0.02), vec3(1.0));

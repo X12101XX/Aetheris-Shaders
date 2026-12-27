@@ -30,7 +30,7 @@ in vec2 texcoord;
 layout(location = 0) out vec4 outAOContact;
 
 // Fast Horizon-Based / Ground-Truth Ambient Occlusion in View Space
-float computeGTAO(vec2 uv, vec3 viewPos, vec3 viewN, float dither) {
+float computeGTAO(vec2 uv, vec3 viewPos, vec3 viewN, vec2 jitterUV, float dither) {
 #ifndef GTAO_ENABLED
     return 1.0;
 #endif
@@ -61,7 +61,7 @@ float computeGTAO(vec2 uv, vec3 viewPos, vec3 viewN, float dither) {
             float sd = texture(depthtex0, sampleUV).r;
             if (sd >= 0.9998 || isHandDepth(sd)) continue;
 
-            vec3 sampleView = screenToView(vec3(sampleUV, sd), gbufferProjectionInverse);
+            vec3 sampleView = screenToView(vec3(sampleUV - jitterUV, sd), gbufferProjectionInverse);
             vec3 diff = sampleView - viewPos;
             float diffLen = length(diff);
             if (diffLen < 1e-4) continue;
@@ -106,13 +106,14 @@ void main() {
         return;
     }
 
-    vec3 viewPos = screenToView(vec3(texcoord, depth), gbufferProjectionInverse);
+    vec2 jitterUV = rasterJitterUV(frameCounter, textureSize(depthtex0, 0));
+    vec3 viewPos = screenToView(vec3(texcoord - jitterUV, depth), gbufferProjectionInverse);
     vec4 normEnc = texture(colortex1, texcoord);
     vec3 viewGeoN = decodeNormal(normEnc.zw);
     vec2 pixelCoord = gl_FragCoord.xy;
-    float dither = ignTemporal(pixelCoord, frameCounter);
+    float dither = matId == MAT_SNOW ? 0.5 : ignTemporal(pixelCoord, frameCounter);
 
-    float ao = computeGTAO(texcoord, viewPos, viewGeoN, dither);
+    float ao = computeGTAO(texcoord, viewPos, viewGeoN, jitterUV, dither);
     // Keep grass & tree canopies lush and airy instead of over-occluded in tight foliage clusters
     if (matId == MAT_FOLIAGE || matId == MAT_LEAVES) {
         ao = mix(1.0, ao, 0.55);
@@ -132,11 +133,11 @@ void main() {
 
     // Skip back-facing geometry (saves ~45% of contact shadow raymarches) + grazing normal-offset against acne
     float ndl = dot(viewGeoN, viewLightDir);
-    if (ndl > 0.04) {
+    if (ndl > 0.04 && matId != MAT_SNOW) {
         float dist = max(-viewPos.z, 0.25);
         float slopeOff = mix(1.5, 0.8, saturate(ndl));
         vec3 contactOrigin = viewPos + viewGeoN * clamp(dist * 0.012 * slopeOff, 0.028, 0.09);
-        contact = computeContactShadow(depthtex0, contactOrigin, viewLightDir, gbufferProjection, gbufferProjectionInverse, dither);
+        contact = computeContactShadow(depthtex0, contactOrigin, viewLightDir, gbufferProjection, gbufferProjectionInverse, jitterUV);
     }
 #endif
 
