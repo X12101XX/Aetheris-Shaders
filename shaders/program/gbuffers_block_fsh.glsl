@@ -1,6 +1,6 @@
 // ==============================================================================
 // Aetheris Shaders — Block Entities G-Buffer FSH
-// Shared across Overworld & Nether (incl. cosmic HDR End Portal galaxy vortex)
+// Shared across all dimensions (incl. cosmic HDR End Portal galaxy vortex)
 // ==============================================================================
 
 #include "/lib/settings.glsl"
@@ -42,6 +42,15 @@ int mapBlockEntityMatId(int id) {
 void main() {
     int bEntityId = int(floor(vBEntityId + 0.5));
     vec4 tex = texture(gtexture, texcoord) * glcolor;
+#ifdef LABPBR_SUPPORT
+    // Evaluate the derivative frame and atlas gradients with the full quad
+    // active. Block entities may lack at_tangent, including along cutouts.
+    vec3 dx = mat3(gbufferModelView) * dFdx(feetPosOut);
+    vec3 dy = mat3(gbufferModelView) * dFdy(feetPosOut);
+    vec2 du = dFdx(texcoord), dv = dFdy(texcoord);
+    vec4 sTex = textureGrad(specular, texcoord, du, dv);
+    vec4 nTex = textureGrad(normals, texcoord, du, dv);
+#endif
     if (bEntityId != 10016 && tex.a < max(alphaTestRef, 0.05)) {
         discard;
     }
@@ -53,12 +62,6 @@ void main() {
     vec3 surfN = geoN;
     float ao = 1.0;
 #ifdef LABPBR_SUPPORT
-    vec4 sTex = texture(specular, texcoord);
-    vec4 nTex = texture(normals, texcoord);
-    // Block entities need a derivative frame since at_tangent may be absent.
-    vec3 dx = mat3(gbufferModelView) * dFdx(feetPosOut);
-    vec3 dy = mat3(gbufferModelView) * dFdy(feetPosOut);
-    vec2 du = dFdx(texcoord), dv = dFdy(texcoord);
     float det = du.x * dv.y - du.y * dv.x;
     if (bEntityId != 10016 && hasLabNormal(nTex)) {
         ao = nTex.b;
