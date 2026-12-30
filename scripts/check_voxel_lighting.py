@@ -27,18 +27,22 @@ class Grid:
         self.ssbo.bind_to_storage_buffer(1)
         self.reduce = ctx.compute_shader(source("deferred.csh"))
         # Explicit bindings avoid driver-dependent image uniform assignment.
-        cache = source("deferred_a.csh")
-        for binding, image in enumerate(("voxelIrradAImg", "voxelIrradBImg"), 2):
-            cache = cache.replace(f"layout(rgba16f) writeonly uniform image3D {image}",
-                                  f"layout(rgba16f, binding={binding}) writeonly uniform image3D {image}")
-        self.cache = ctx.compute_shader(cache)
+        def irradiance_pass(path):
+            cache = source(path)
+            for binding, image in enumerate(("voxelIrradAImg", "voxelIrradBImg"), 2):
+                cache = cache.replace(f"layout(rgba16f) writeonly uniform image3D {image}",
+                                      f"layout(rgba16f, binding={binding}) writeonly uniform image3D {image}")
+            return ctx.compute_shader(cache)
+
+        self.cache = irradiance_pass("deferred_a.csh")
+        self.probes = irradiance_pass("deferred_b.csh")
         self.textures = {}
         for i, name in enumerate(("voxelAlbedoTex", "voxelEmitTex", "voxelIrradATex", "voxelIrradBTex")):
             tex = ctx.texture3d((128, 128, 128), 4, dtype="f1" if i == 0 else "f2")
             tex.write(bytes(128**3 * (4 if i == 0 else 8)))
             self.textures[name] = tex
             tex.use(i)
-            for shader in (self.reduce, self.cache):
+            for shader in (self.reduce, self.cache, self.probes):
                 if name in shader:
                     shader[name].value = i
             if i >= 2:
@@ -60,9 +64,10 @@ class Grid:
     def dispatch(self, frame=0):
         self.reduce.run(8, 8, 8)
         self.ctx.memory_barrier()
-        self.cache["frameCounter"].value = frame
-        self.cache.run(16, 16, 16)
-        self.ctx.memory_barrier()
+        for shader in (self.cache, self.probes):
+            shader["frameCounter"].value = frame
+            shader.run(16, 16, 16)
+            self.ctx.memory_barrier()
 
     def evaluate(self, code, n=1):
         header = "#version 430 core\n#define VOXEL_USE_MACRO_SSBO\n"
@@ -114,9 +119,12 @@ def check_outer_lights(grid):
     expected = {x + 32*y + 1024*z for x, y, z in cells if x < 12}
     ranks = grid.evaluate("""
     int count = emitterRanges[0].lightCount;
-    results[i] = vec4(count, activeMacroCell(0, min(i, max(count - 1, 0))), 0, 0);
+    results[i] = vec4(count, activeMacroCell(0, min(i, max(count - 1, 0))),
+                      emitterRanges[0].probeCount, 0);
 """, len(expected))
     assert ranks[0][0] == len(expected) and {r[1] for r in ranks} == expected
+    nearby = {x + 32*y + 1024*z for x, y, z in cells if max(x, y, z) < 8}
+    assert ranks[0][2] == len(nearby) and {r[1] for r in ranks[:len(nearby)]} == nearby
     for x, y, z in cells:
         grid.block((4*x, 4*y, 4*z), 0)
     print("PASS active light ranks and distance-corrected irradiance at 165 positions")
@@ -165,9 +173,67 @@ def check_water_columns(grid):
     print("PASS finite water columns against the sky")
 
 
+def check_dense_lights(grid):
+    # The probe prefix must leave the full list's N/K compensation intact.
+    # All 36 differently coloured emitters are visible on the same plane.
+    expected = [0.0] * 3
+    positions = []
+    for y in range(-10, 11, 4):
+        for z in range(-10, 11, 4):
+            powers = (2 + (z + 10)//4, 1 + (y + 10)//4, 3)
+            pos = (76, 64+y, 64+z)
+            positions.append(pos)
+            grid.block(pos, 1, emission=(*powers, 1))
+            d2 = 12**2 + y*y + z*z
+            for j, power in enumerate(powers):
+                expected[j] += power * 12 / (pi * d2**0.5 * (d2 + 1.2))
+    grid.dispatch()
+    values = grid.evaluate("""
+    vec3 p = vec3(0.44, 0.5, 0.5), localLight;
+    vec3 n = vec3(1, 0, 0);
+    float sky;
+    vec3 light = evaluateVoxelColoredLighting(alb, emit, cache, p, vec3(0), n, n,
+        false, 0.0, vec3(0), vec3(0), vec3(0), vec3(0), 0, 0, 0, 0, vec2(i / 64, i % 64), i, sky, localLight);
+    results[i] = vec4(light / float(RT_COLORED_LIGHT_STRENGTH), 1);
+""", 4096)
+    for channel, power in zip(zip(*values), expected):
+        measured = sum(channel) / len(channel)
+        assert isclose(measured, power, rel_tol=0.025), (measured, power)
+    for pos in positions:
+        grid.block(pos, 0)
+    print("PASS dense active list against analytic RGB irradiance (36 lights, 4096 samples)")
+
+
+def check_air_probes(grid):
+    # Eye at an air cell centre, a pool and glass several cells from a
+    # cyan emitter. A solid wall should cut off all three paths.
+    grid.block((70, 64, 64), 1, emission=(2, 8, 12, 1))
+    grid.block((64, 65, 64), 0.18)
+    grid.block((64, 66, 64), 0.26)
+    for blocked in (False, True):
+        if blocked:
+            for y in range(64, 67):
+                grid.block((67, y, 64), 0.85)
+        grid.dispatch()
+        values = grid.evaluate("""
+    results[i] = vec4(sampleVoxelColoredProbe(emit, cache, vec3(0, i, 0), vec3(0.5)), 1);
+""", 3)
+        for r, g, b, _ in values:
+            if blocked:
+                assert max(r, g, b) == 0, values
+            else:
+                assert b > g > r > 0.001, values
+    for x in (64, 67, 70):
+        for y in range(64, 67):
+            grid.block((x, y, 64), 0)
+    print("PASS shadowed air, pool and glass probes")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     scene = Grid(context)
     check_outer_lights(scene)
     check_sun_faces(scene)
     check_water_columns(scene)
+    check_dense_lights(scene)
+    check_air_probes(scene)

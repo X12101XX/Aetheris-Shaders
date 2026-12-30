@@ -28,6 +28,7 @@ struct EmitterTile {
 struct EmitterRange {
     int tileCount;
     int lightCount;
+    int probeCount;  // first 3^3 tiles cover the shorter 16-block probe rays
     int starts[125]; // first rank << 9 | tile index, empty tiles omitted
 };
 

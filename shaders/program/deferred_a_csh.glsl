@@ -66,14 +66,22 @@ void buildEmitterMask(ivec3 center) {
 void buildEmitterRange(ivec3 center) {
     int region = emitterTileIndex(center);
     int total = 0, tiles = 0;
-    for (int i = 0; i < 125; ++i) {
-        ivec3 t = center + ivec3(i % 5, (i / 5) % 5, i / 25) - 2;
-        if (any(lessThan(t, ivec3(0))) || any(greaterThanEqual(t, ivec3(8)))) continue;
-        int tile = emitterTileIndex(t);
-        int n = emitterTiles[tile].count;
-        if (n == 0) continue;
-        emitterRanges[region].starts[tiles++] = (total << 9) | tile;
-        total += n;
+    // Put the 16-block neighbourhood first, so probes can skip regions
+    // lit only by distant sources and spend all samples within reach.
+    for (int radius = 1; radius <= 2; ++radius) {
+        int width = radius * 2 + 1;
+        for (int i = 0; i < width * width * width; ++i) {
+            ivec3 offset = ivec3(i % width, (i / width) % width, i / (width * width)) - radius;
+            if (radius == 2 && all(lessThan(abs(offset), ivec3(2)))) continue;
+            ivec3 t = center + offset;
+            if (any(lessThan(t, ivec3(0))) || any(greaterThanEqual(t, ivec3(8)))) continue;
+            int tile = emitterTileIndex(t);
+            int n = emitterTiles[tile].count;
+            if (n == 0) continue;
+            emitterRanges[region].starts[tiles++] = (total << 9) | tile;
+            total += n;
+        }
+        if (radius == 1) emitterRanges[region].probeCount = total;
     }
     emitterRanges[region].tileCount = tiles;
     emitterRanges[region].lightCount = total;
@@ -88,12 +96,8 @@ void main() {
     vec4 albOcc = texelFetch(voxelAlbedoTex, vc, 0);
     vec4 emit = albOcc.a > 0.0 ? texelFetch(voxelEmitTex, vc, 0) : vec4(0.0);
 
-    // Empty / water / non-scattering voxels simply clear/copy zero radiance
-    if (albOcc.a < 0.45 && emit.a <= 0.005) {
-        if (writeToA) imageStore(voxelIrradAImg, vc, vec4(0.0));
-        else          imageStore(voxelIrradBImg, vc, vec4(0.0));
-        return;
-    }
+    // deferred_b fills air, water and glass after the emitter masks are complete.
+    if (albOcc.a < 0.45 && emit.a <= 0.005) return;
 
     // Reproject previous frame's voxel radiance cache using exact integer camera delta
     ivec3 camDelta = getVoxelCameraDelta(cameraPosition, previousCameraPosition);
