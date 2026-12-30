@@ -13,6 +13,24 @@ layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 const ivec3 workGroups = ivec3(8, 8, 8);
 
 uniform sampler3D voxelEmitTex;
+layout(r32ui) readonly uniform uimage3D voxelDetailImg;
+layout(rgba8) uniform image3D voxelAlbedoImg;
+
+// One invocation owns each cell here, after all terrain/shadow writes.
+void resolveVoxelDetail(ivec3 vc) {
+    uint detail = imageLoad(voxelDetailImg, vc).r;
+    if (detail == 0u) return;
+    vec4 voxel = imageLoad(voxelAlbedoImg, vc);
+    int shape = int(round(voxel.a * 255.0)) - 220;
+    if (shape >= 10 && shape <= 13) {
+        voxel.rgb = packVoxelArms(voxel.rgb, int(detail & 255u));
+    } else if (voxel.a == 0.0 && (detail & 256u) != 0u) {
+        voxel = vec4(0.45, 0.82, 0.96, 0.18);
+    } else {
+        return;
+    }
+    imageStore(voxelAlbedoImg, vc, voxel);
+}
 
 shared int activeCount;
 
@@ -32,6 +50,7 @@ void main() {
         for (int y = 0; y < 4; y++) {
             for (int x = 0; x < 4; x++) {
                 ivec3 vc = baseVC + ivec3(x, y, z);
+                resolveVoxelDetail(vc);
                 vec4 em = texelFetch(voxelEmitTex, vc, 0);
                 if (em.a <= 0.005) continue;
 

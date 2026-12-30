@@ -7,6 +7,7 @@
 #include "/lib/util/math.glsl"
 #include "/lib/util/waving.glsl"
 #include "/lib/lighting/voxel.glsl"
+#include "/lib/lighting/voxel_detail.glsl"
 #include "/lib/lighting/labpbr.glsl"
 
 in vec4 mc_Entity;
@@ -41,7 +42,10 @@ flat out float vMatId;
 flat out vec3 vBlockCenterFeet;
 
 int mapBlockToMatId(int id) {
-    if (id >= 10100 && id < 10180) {
+    if (id >= 10210 && id <= 10216) return MAT_SNOW;
+    if (id >= 10204 && id <= 10207) return MAT_METAL;
+    if (id >= 10100 && id < 10200) {
+        if (id >= 10180) return MAT_ICE;
         if (id >= 10160) return MAT_SNOW;
         if (id >= 10140) return MAT_POLISHED;
         if (id >= 10120) return MAT_METAL;
@@ -94,7 +98,8 @@ void main() {
     bool hasValidMidBlock = dot(at_midBlock.xyz, at_midBlock.xyz) > 0.25;
     bool isEmit = isTerrainEmissiveBlock(blockId) || (at_midBlock.w >= 2.0);
     bool writeVertex = isEmit ? ((gl_VertexID & 1) == 0) : ((gl_VertexID & 3) == 0);
-    if (hasValidMidBlock && writeVertex) {
+    if (hasValidMidBlock) recordVoxelDetail(blockId, at_midBlock.xyz, feetPos, cameraPosition);
+    if (hasValidMidBlock && writeVertex && blockId != 10001) {
         ivec3 vc;
         bool valid;
         vec4 albOcc, emitRad;

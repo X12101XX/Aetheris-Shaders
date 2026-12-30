@@ -377,7 +377,7 @@ void main() {
     def across(block, x, y, passes):
         test(block, (x, y, -1.), (x, y, 2.), passes)
 
-    for group in (10100, 10120, 10140, 10160):
+    for group in (10100, 10120, 10140, 10160, 10180):
         for upper in (0, 1):
             across(group + upper, .5, .25, upper)
             across(group + upper, .5, .75, not upper)
@@ -392,6 +392,16 @@ void main() {
         across(block, .1, .4, True)
     across(10114, .5, .45, False)
     across(10114, .5, .60, True)
+    for group in (10200, 10204):
+        for direction in range(4):
+            # East/west panels leave a N-S path open through the centre.
+            across(group + direction, .5, .5, direction % 2 == 0)
+            test(group + direction, (-1., .5, .5), (2., .5, .5), direction % 2 == 1)
+        across(group, .1, .5, False)
+        across(group + 2, .9, .5, False)
+    for layer in range(1, 8):
+        across(10209 + layer, .5, layer/8 - .04, False)
+        across(10209 + layer, .5, layer/8 + .04, True)
     across(10030, .5, .45, True)
     across(10116, .5, .03, False)
     across(10116, .5, .1, True)

@@ -25,7 +25,10 @@ class Grid:
         size = int(re.search(r"bufferObject\.1\s*=\s*(\d+)", props)[1])
         self.ssbo = ctx.buffer(reserve=size)
         self.ssbo.bind_to_storage_buffer(1)
-        self.reduce = ctx.compute_shader(source("deferred.csh"))
+        reduction = source("deferred.csh").replace("layout(r32ui)", "layout(r32ui, binding=0)")
+        self.reduce = ctx.compute_shader(reduction.replace("layout(rgba8)", "layout(rgba8, binding=1)"))
+        self.detail = ctx.texture3d((128, 128, 128), 1, bytes(128**3 * 4), dtype="u4")
+        self.detail.bind_to_image(0, write=False)
         # Explicit bindings avoid driver-dependent image uniform assignment.
         def irradiance_pass(path):
             cache = source(path)
@@ -47,6 +50,7 @@ class Grid:
                     shader[name].value = i
             if i >= 2:
                 tex.bind_to_image(i, read=False)
+        self.textures["voxelAlbedoTex"].bind_to_image(1)
         self.cache["gbufferModelViewInverse"].write(pack("16f", *[int(i % 5 == 0) for i in range(16)]))
         self.cache["shadowModelView"].write(pack("16f", *[int(i % 5 == 0) for i in range(16)]))
         self.cache["shadowProjection"].write(pack("16f", 1/160, 0, 0, 0, 0, 1/160, 0, 0,
@@ -229,6 +233,29 @@ def check_air_probes(grid):
     print("PASS shadowed air, pool and glass probes")
 
 
+def check_waterlogged_arms(grid):
+    # A west wall arm and east fence rails. Include water in *all* cells.
+    for x, tag, arms in ((64, 230, 1 | 16), (65, 233, 4), (66, 220, 0), (67, 222, 0), (68, 0, 0)):
+        grid.block((x, 64, 64), tag/255)
+        grid.detail.write(pack("I", 256 | arms), (x, 64, 64, 1, 1, 1))
+    grid.dispatch()
+    data = grid.evaluate("""
+    vec4 cell = texelFetch(alb, ivec3(64 + i, 64, 64), 0);
+    vec3 inv = vec3(1e20, 1e20, 1);
+    float h = i == 0 ? 0.95 : 0.8;
+    bool west = hitsVoxelShape(cell, vec3(0.1, h, -1), inv, 3.0);
+    bool east = hitsVoxelShape(cell, vec3(0.9, h, -1), inv, 3.0);
+    bool gap = hitsVoxelShape(cell, vec3(0.9, 0.66, -1), inv, 3.0);
+    results[i] = vec4(round(255.0*cell.a), west, east, gap);
+""", 5)
+    assert [v[0] for v in data] == [230, 233, 220, 222, 46], data
+    assert data[0][1:3] == (1, 0) and data[1][1:] == (0, 1, 0), data
+    for x in range(64, 69):
+        grid.block((x, 64, 64), 0)
+        grid.detail.write(bytes(4), (x, 64, 64, 1, 1, 1))
+    print("PASS waterlogged solids, tall wall arm and fence rail gap")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     scene = Grid(context)
@@ -237,3 +264,4 @@ if __name__ == "__main__":
     check_water_columns(scene)
     check_dense_lights(scene)
     check_air_probes(scene)
+    check_waterlogged_arms(scene)

@@ -21,7 +21,7 @@ uniform float viewWidth;
 uniform float viewHeight;
 uniform int frameCounter;
 
-layout(rgba8) writeonly uniform image3D voxelAlbedoImg;
+layout(rgba8) uniform image3D voxelAlbedoImg;
 layout(rgba16f) writeonly uniform image3D voxelEmitImg;
 
 out vec2 texcoord;
@@ -40,7 +40,7 @@ void main() {
     int blockId = int(floor(mc_Entity.x + 0.5));
     int matId;
     if (blockId == 10001)      matId = MAT_WATER;
-    else if (blockId == 10005) matId = MAT_ICE;
+    else if (blockId == 10005 || (blockId >= 10180 && blockId < 10200)) matId = MAT_ICE;
     else if (blockId == 10006 || blockId == 10032) matId = MAT_GLASS;
     else if (blockId == 10014) matId = MAT_SLIME;
     else if (blockId == 10010 || blockId == 10016 || blockId == 10025) matId = MAT_EMISSIVE_MAGIC;
@@ -62,7 +62,10 @@ void main() {
             vc, valid, albOcc, emitRad
         );
         if (valid) {
-            imageStore(voxelAlbedoImg, vc, albOcc);
+            // The opaque/shadow volume has already been resolved. Only fill
+            // missing water, never erase a waterlogged stair, slab or rail.
+            if (blockId != 10001 || imageLoad(voxelAlbedoImg, vc).a == 0.0)
+                imageStore(voxelAlbedoImg, vc, albOcc);
             if (emitRad.a > 0.001) {
                 imageStore(voxelEmitImg, vc, emitRad);
             }

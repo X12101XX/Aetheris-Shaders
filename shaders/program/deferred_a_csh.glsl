@@ -202,7 +202,7 @@ void main() {
             // Escaping sky rays are evaluated at the receiver in Stream A.
             if (!inVoxelBounds(rvc)) break;
             vec4 aHit = texelFetch(voxelAlbedoTex, rvc, 0);
-            if (partialVoxel(aHit.a) && !hitsVoxelShape(aHit.a, origin - vec3(rvc), vec3(stepDir) * invDir, 256.0))
+            if (partialVoxel(aHit.a) && !hitsVoxelShape(aHit, origin - vec3(rvc), vec3(stepDir) * invDir, 256.0))
                 aHit.a = 0.0;
             vec4 eHit = aHit.a > 0.0 ? texelFetch(voxelEmitTex, rvc, 0) : vec4(0.0);
             if (eHit.a > 0.005) {

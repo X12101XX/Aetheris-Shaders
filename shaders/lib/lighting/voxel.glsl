@@ -137,7 +137,7 @@ vec3 vividEmitterHue(vec3 linCol, float satBoost) {
 //       0.26 : translucent stained glass / ice / slime / nether portal
 //       0.50 : partial emitter / leaves
 //       0.85 : solid opaque block
-//       220..238 / 255 : partial block shape (see voxel_shapes.glsl)
+//       220..249 / 255 : partial block shape (see voxel_shapes.glsl)
 //       1.00 : full-block emitter
 //   outEmitRad.rgb   = physical HDR emitted radiance
 //   outEmitRad.a     = physical fill radius [0.0 = non-emitter, 0.32..1.0]
@@ -157,9 +157,18 @@ void classifyVoxelBlock(
     outAlbedoOcc = vec4(safeAlb, 0.85);
     outEmitRad   = vec4(0.0);
 
-    if (blockId >= 10100 && blockId < 10180) {
+    if (blockId >= 10100 && blockId < 10200) {
         int shape = (blockId - 10100) % 20;
+        if (shape >= 10 && shape <= 13) outAlbedoOcc.rgb = packVoxelArms(safeAlb, 0);
         outAlbedoOcc.a = float(220 + shape) / 255.0;
+        return;
+    }
+    if (blockId >= 10200 && blockId <= 10207) {
+        outAlbedoOcc.a = float(246 + (blockId - 10200) % 4) / 255.0;
+        return;
+    }
+    if (blockId >= 10210 && blockId <= 10216) {
+        outAlbedoOcc.a = float(239 + blockId - 10210) / 255.0;
         return;
     }
     // Shade the visible cutout texels in the G-buffer, but never turn an
@@ -456,7 +465,7 @@ vec3 traceVoxelShadowRay(
     // touching the receiver. Test the initial cell exactly once.
     if (inVoxelBounds(vc)) {
         vec4 first = texelFetch(voxelAlbedoTex, vc, 0);
-        if (partialVoxel(first.a) && hitsVoxelShape(first.a, originV - vec3(vc), vec3(stepDir) * invDir, maxDist))
+        if (partialVoxel(first.a) && hitsVoxelShape(first, originV - vec3(vc), vec3(stepDir) * invDir, maxDist))
             return vec3(0.0);
         if (vc == targetVC) return trans;
         if (first.a >= 0.20 && first.a < 0.42) trans *= glassTransmission(first.rgb);
@@ -475,7 +484,7 @@ vec3 traceVoxelShadowRay(
         // can also sit in the empty part of a non-emitting stair.
         if (vc == targetVC && !partialVoxel(occ)) return trans;
         if (occ >= 0.72) {
-            if (partialVoxel(occ) && !hitsVoxelShape(occ, originV - vec3(vc), vec3(stepDir) * invDir, maxDist)) continue;
+            if (partialVoxel(occ) && !hitsVoxelShape(vox, originV - vec3(vc), vec3(stepDir) * invDir, maxDist)) continue;
             return vec3(0.0);
         } else if (occ >= 0.20 && occ < 0.42) {
             // Stained glass / ice / slime colored transmission
@@ -650,7 +659,7 @@ vec3 traceVoxelHemisphereRay(
     );
 
     vec3 throughput = vec3(1.0);
-    if (partialVoxel(first.a) && hitsVoxelShape(first.a, originV - vec3(vc), vec3(stepDir) * invDir, 256.0))
+    if (partialVoxel(first.a) && hitsVoxelShape(first, originV - vec3(vc), vec3(stepDir) * invDir, 256.0))
         return vec3(0.0);
     if (first.a >= 0.20 && first.a < 0.42) throughput *= glassTransmission(first.rgb);
     else if (first.a > 0.10 && first.a < 0.20) throughput *= vec3(0.88, 0.95, 0.99);
@@ -670,7 +679,7 @@ vec3 traceVoxelHemisphereRay(
         vec4 vox = texelFetch(voxelAlbedoTex, vc, 0);
         float occ = vox.a;
         if (occ <= 0.0) continue;
-        if (partialVoxel(occ) && !hitsVoxelShape(occ, originV - vec3(vc), vec3(stepDir) * invDir, 256.0)) continue;
+        if (partialVoxel(occ) && !hitsVoxelShape(vox, originV - vec3(vc), vec3(stepDir) * invDir, 256.0)) continue;
         vec4 em = texelFetch(voxelEmitTex, vc, 0);
 
         // Direct emitter hit paired cleanly with far-field RIS NEE (wNear + wFar == 1.0)
@@ -749,8 +758,8 @@ vec4 traceVoxelReflectionRay(
         ((dir.z >= 0.0 ? float(vc.z + 1) - originV.z : originV.z - float(vc.z))) * invDir.z
     );
 
-    float first = texelFetch(voxelAlbedoTex, vc, 0).a;
-    if (partialVoxel(first) && hitsVoxelShape(first, originV - vec3(vc), vec3(stepDir) * invDir, 256.0))
+    vec4 first = texelFetch(voxelAlbedoTex, vc, 0);
+    if (partialVoxel(first.a) && hitsVoxelShape(first, originV - vec3(vc), vec3(stepDir) * invDir, 256.0))
         return vec4(max(texelFetch(voxelIrradTex, vc, 0).rgb, vec3(0.0)), 1.0);
     vec3 throughput = vec3(1.0);
     for (int i = 0; i < maxSteps; i++) {
@@ -762,7 +771,7 @@ vec4 traceVoxelReflectionRay(
         vec4 vox = texelFetch(voxelAlbedoTex, vc, 0);
         float occ = vox.a;
         if (occ <= 0.0) continue;
-        if (partialVoxel(occ) && !hitsVoxelShape(occ, originV - vec3(vc), vec3(stepDir) * invDir, 256.0)) continue;
+        if (partialVoxel(occ) && !hitsVoxelShape(vox, originV - vec3(vc), vec3(stepDir) * invDir, 256.0)) continue;
         vec4 em = texelFetch(voxelEmitTex, vc, 0);
         float conf = 1.0 - smoothstep(float(maxSteps) * 0.55, float(maxSteps), float(i));
         if (em.a > 0.01) {

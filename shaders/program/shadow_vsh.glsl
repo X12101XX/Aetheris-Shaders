@@ -8,6 +8,7 @@
 #include "/lib/util/space.glsl"
 #include "/lib/util/waving.glsl"
 #include "/lib/lighting/voxel.glsl"
+#include "/lib/lighting/voxel_detail.glsl"
 #include "/lib/lighting/labpbr.glsl"
 
 in vec4 mc_Entity;
@@ -72,7 +73,8 @@ void main() {
     if (isTerrainStage && hasValidMidBlock && entityId <= 0) {
         bool isEmit = isEmissiveBlockId(blockId) || (at_midBlock.w >= 2.0);
         bool writeVertex = isEmit ? ((gl_VertexID & 1) == 0) : ((gl_VertexID & 3) == 0);
-        if (writeVertex) {
+        recordVoxelDetail(blockId, at_midBlock.xyz, feetPos, cameraPosition);
+        if (writeVertex && blockId != 10001) {
             ivec3 vc;
             bool valid;
             vec4 albOcc, emitRad;
