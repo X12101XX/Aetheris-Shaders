@@ -96,7 +96,8 @@ vec3 sampleHistoryCatmullRomCompressed(sampler2D tex, vec2 uv, vec2 res, out flo
 
     vec3 minTap = min(s2, min(min(s0, s1), min(s3, s4)));
     vec3 maxTap = max(s2, max(max(s0, s1), max(s3, s4)));
-    return clamp(filtered, max(minTap * 0.94, vec3(0.0)), min(maxTap * 1.04, vec3(0.998)));
+    // A few percent of overshoot near 1 becomes orders of magnitude in HDR.
+    return clamp(filtered, minTap, maxTap);
 }
 
 void main() {
@@ -131,9 +132,12 @@ void main() {
     // receiver. Never accumulate it with ground-reprojected history.
     vec4 scene = texture(colortex0, sampleUV);
     float playerVis = scene.a;
-    vec3 current = max(scene.rgb, vec3(0.0));
-    if (any(isnan(current)) || any(isinf(current))) {
-        current = vec3(0.0);
+    vec3 current = sanitizeHDR(scene.rgb);
+    // colortex4 persists between frames. Seed both outputs before reading it.
+    if (frameCounter <= 1) {
+        outColor   = vec4(current, 1.0);
+        outHistory = vec4(current, playerVis);
+        return;
     }
 
     vec2 uvL = clamp(sampleUV - vec2(texel.x, 0.0), vec2(0.0), vec2(1.0));
@@ -170,6 +174,7 @@ void main() {
 
     vec3 m1 = vec3(0.0);
     vec3 m2 = vec3(0.0);
+    float neighborhoodPeak = 0.0;
     float validTaps = 0.0;
     for (int x = -1; x <= 1; x++) {
         for (int y = -1; y <= 1; y++) {
@@ -179,7 +184,9 @@ void main() {
             }
             vec3 s = max(texture(colortex0, offUV).rgb, vec3(0.0));
             if (any(isnan(s)) || any(isinf(s))) s = current;
-            vec3 yc = rgbToYCoCg(compressHDR(s));
+            vec3 compressed = compressHDR(s);
+            neighborhoodPeak = max(neighborhoodPeak, maxOf(compressed));
+            vec3 yc = rgbToYCoCg(compressed);
             m1 += yc;
             m2 += yc * yc;
             validTaps += 1.0;
@@ -203,6 +210,9 @@ void main() {
     vec3 histYC = rgbToYCoCg(historyComp);
     vec3 clippedHistYC = clamp(histYC, boxMin, boxMax);
     vec3 clippedHist = yCoCgToRgb(clippedHistYC);
+    // Independent Y/Co/Cg clipping can generate a new out-of-gamut RGB
+    // maximum. Keep its hue while bounding the inverse compression gain.
+    clippedHist *= min(1.0, neighborhoodPeak / max(maxOf(clippedHist), 1e-6));
 
     vec3 currComp = compressHDR(current);
     float currLuma = luminance(current);

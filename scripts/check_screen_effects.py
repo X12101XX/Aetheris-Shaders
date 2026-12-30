@@ -211,6 +211,47 @@ def check_hand_mask(ctx):
     print("PASS nearest hand IDs and near-plane world immersion fog")
 
 
+def check_taa(ctx):
+    raw = preprocess(str(ROOT / "program/composite2_fsh.glsl"))
+    frag = "#version 430 core\n" + raw[:raw.index("void main()")] + """
+void main() {
+    float oldVis;
+    vec3 h = sampleHistoryCatmullRomCompressed(colortex4, texcoord, vec2(4), oldVis);
+    outColor = vec4(expandHDR(h), oldVis);
+}
+"""
+    program = ctx.program(vertex_shader=VERTEX, fragment_shader=frag)
+    vao = ctx.vertex_array(program, [])
+    target = ctx.simple_framebuffer((64, 64), dtype="f4")
+    target.use()
+    tex = ctx.texture((4, 4), 4, dtype="f4")
+    tex.repeat_x = tex.repeat_y = False
+    tex.use(0)
+    for peak in (20, 25, 100):
+        data = array("f", (peak if x in (1,2) and y in (1,2) else 0
+                          for x in range(4) for y in range(4) for _ in range(4)))
+        tex.write(data)
+        vao.render(vertices=3)
+        values = array("f", target.read(components=4, dtype="f4"))[::4]
+        assert min(values) >= 0 and isclose(max(values), peak, rel_tol=1e-5), (peak, max(values))
+
+    scene = Screen(ctx, "composite2.fsh", size=(4, 4))
+    scene.output = ctx.framebuffer([ctx.texture(scene.size, 4, dtype="f4") for _ in range(2)])
+    scene.program["gbufferPreviousModelView"].value = scene.program["gbufferModelViewInverse"].value
+    scene.program["gbufferPreviousProjection"].value = (1,0,0,0, 0,1,0,0, 0,0,-1,-1, 0,0,-0.1,0)
+    scene.fill("depthtex0", 0.95)
+    scene.fill("colortex4", 25, 8, 1, 0.75)
+    data = array("f", (v for i in range(16) for v in (i+1, 0.5, 0.2, 0.75)))
+    scene.textures["colortex0"].filter = (moderngl.NEAREST, moderngl.NEAREST)
+    scene.textures["colortex0"].write(data)
+    for frame in (0, 1):
+        scene.program["frameCounter"].value = frame
+        rgb = array("f", scene.draw())
+        history = array("f", scene.output.read(attachment=1, components=4, dtype="f4"))
+        assert rgb[::4] == data[::4] and history == data, (frame, history)
+    print("PASS TAA HDR envelope and first-frame colour/visibility reset")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     check_overlay(context)
@@ -218,3 +259,4 @@ if __name__ == "__main__":
     check_halation(context)
     check_end(context)
     check_hand_mask(context)
+    check_taa(context)
