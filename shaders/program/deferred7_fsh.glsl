@@ -80,14 +80,14 @@ void main() {
     vec3 dNdy = dFdy(worldN);
     float normalVar = dot(dNdx, dNdx) + dot(dNdy, dNdy);
 
-    if (depth >= 0.9999 || isHandDepth(depth)) {
+    if (depth >= 0.9999) {
         outColor = scene;
         return;
     }
 
     vec4 matLight = texture(colortex2, texcoord);
     int  matId    = int(floor(matLight.b * 255.0 + 0.5));
-    if (matId == MAT_HAND || matId == MAT_FIRE || matId == MAT_SOUL_FIRE || matId == MAT_LAVA || matId == MAT_LIGHTNING || matId == MAT_BEACON) {
+    if (isHandMaterial(matId) || matId == MAT_FIRE || matId == MAT_SOUL_FIRE || matId == MAT_LAVA || matId == MAT_LIGHTNING || matId == MAT_BEACON) {
         outColor = scene;
         return;
     }

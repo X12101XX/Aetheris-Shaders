@@ -149,6 +149,7 @@ const int MAT_LAVA           = 21;
 const int MAT_NETHER_VEINS   = 22;
 const int MAT_PLAYER         = 23;
 const int MAT_BEACON         = 24;
+const int MAT_HAND_TRANSLUCENT = 25;
 const int ENTITY_PLAYER      = 104; // entity.properties
 
 #endif

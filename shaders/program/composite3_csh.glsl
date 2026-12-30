@@ -14,7 +14,6 @@ const vec2 workGroupsRender = vec2(0.25, 0.25);
 
 uniform sampler2D colortex0;
 uniform sampler2D colortex2;
-uniform sampler2D depthtex0;
 uniform float viewWidth;
 uniform float viewHeight;
 
@@ -33,9 +32,7 @@ void main() {
     vec2 uv = (vec2(gl_GlobalInvocationID.xy) + 0.5) / gridRes;
 
     if (uv.x < 0.999 && uv.y < 0.999) {
-        float depth = textureLod(depthtex0, uv, 0.0).r;
-        int matId = int(floor(textureLod(colortex2, uv, 0.0).b * 255.0 + 0.5));
-        if (!isHandDepth(depth) && matId != MAT_HAND) {
+        if (!isHandPixel(colortex2, uv)) {
             vec3 hdr = textureLod(colortex0, uv, 0.0).rgb;
             if (!any(isnan(hdr)) && !any(isinf(hdr))) {
                 float luma = meteringLuminance(hdr);

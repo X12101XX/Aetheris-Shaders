@@ -72,14 +72,14 @@ bool stableReceiver(vec3 feet, vec3 normal, float blockLight) {
 void main() {
     outLocalLight = vec4(0.0);
     float depth = texture(depthtex0, texcoord).r;
-    if (depth >= 0.9999 || isHandDepth(depth)) {
+    if (depth >= 0.9999) {
         outRTIrrad  = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
 
     vec4 matLight = texture(colortex2, texcoord);
     int matId = int(floor(matLight.b * 255.0 + 0.5));
-    if (matId == MAT_HAND || matId == MAT_FIRE || matId == MAT_SOUL_FIRE || matId == MAT_LAVA || matId == MAT_LIGHTNING || matId == MAT_BEACON) {
+    if (isHandMaterial(matId) || matId == MAT_FIRE || matId == MAT_SOUL_FIRE || matId == MAT_LAVA || matId == MAT_LIGHTNING || matId == MAT_BEACON) {
         outRTIrrad = vec4(0.0, 0.0, 0.0, matLight.g);
         return;
     }

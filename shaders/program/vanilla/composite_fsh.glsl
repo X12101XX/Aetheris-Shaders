@@ -6,6 +6,7 @@ uniform sampler2D colortex0;
 uniform sampler2D colortex5;
 uniform sampler2D colortex7;
 uniform sampler2D colortex13;
+uniform sampler2D colortex2;
 uniform sampler2D depthtex0;
 uniform sampler2D depthtex1;
 
@@ -24,7 +25,7 @@ void resolveTranslucency() {
 
     float frontDepth = texture(depthtex0, texcoord).r;
     float backDepth  = texture(depthtex1, texcoord).r;
-    if (isHandDepth(frontDepth) || frontDepth >= backDepth - 1e-6) {
+    if (isHandPixel(colortex2, texcoord) || frontDepth >= backDepth - 1e-6) {
         outColor = vec4(bg, 1.0);
         return;
     }

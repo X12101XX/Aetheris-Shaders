@@ -36,6 +36,7 @@ in vec4 glcolor;
 in vec3 viewNormal;
 
 layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec4 outHandMaterial;
 
 void main() {
     vec4 texSample = texture(gtexture, texcoord);
@@ -95,5 +96,6 @@ void main() {
     float fresnel = 0.05 + 0.95 * pow5(saturate(1.0 - abs(vN.z)));
     vec3 finalCol = albedo * lighting + rimEnv * fresnel * 0.55;
 
+    outHandMaterial = vec4(lmcoord, float(MAT_HAND_TRANSLUCENT) / 255.0, 1.0);
     outColor = vec4(max(finalCol, vec3(0.0)), alpha);
 }

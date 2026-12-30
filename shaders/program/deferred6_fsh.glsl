@@ -91,7 +91,7 @@ vec3 bilateralFilterAOSky(vec2 uv, float centerDepth) {
             if (x == 0 && y == 0) continue;
             vec2 offUV = clamp(uv + vec2(float(x), float(y)) * texel * 1.35, vec2(0.001), vec2(0.999));
             float sd = texture(depthtex0, offUV).r;
-            if (sd >= 0.9998 || isHandDepth(sd)) continue;
+            if (sd >= 0.9998 || isHandPixel(colortex2, offUV)) continue;
             float relDepthDiff = abs(sd - centerDepth) * invOneMinusD;
             float depthWeight = exp(-relDepthDiff * 18.0);
             float spatial = (x == 0 || y == 0) ? 1.0 : 0.65;
@@ -171,7 +171,7 @@ void main() {
     vec3 albedoLinear = texture(colortex0, texcoord).rgb;
     float skyLight    = matLight.g;
     if (matId == MAT_PLAYER) matId = MAT_ENTITY; // Keep normal entity lighting.
-    bool  isHand      = (matId == MAT_HAND) || isHandDepth(depth);
+    bool  isHand      = isHandMaterial(matId);
 
 #if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
     float vanillaAO   = mix(0.24, 1.0, matLight.a);

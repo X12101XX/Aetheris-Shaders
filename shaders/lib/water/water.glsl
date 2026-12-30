@@ -183,8 +183,7 @@ vec4 traceSSR(
         }
 
         float sceneDepth = texture(depthTex, sc.xy).r;
-        // Strictly skip sky & first-person hand (HAND_DEPTH_THRESHOLD = 0.565)
-        if (sceneDepth < 0.9998 && !isHandDepth(sceneDepth)) {
+        if (sceneDepth < 0.9998 && !isHandPixel(materialTex, sc.xy)) {
             vec3 sceneView = screenToView(vec3(sc.xy - jitterUV, sceneDepth), projInv);
             float zDiff = sceneView.z - rayPos.z;
 
@@ -203,7 +202,7 @@ vec4 traceSSR(
                     msc.xy += jitterUV;
                     if (msc.x < 0.0 || msc.x >= 1.0 || msc.y < 0.0 || msc.y >= 1.0) break;
                     float md = texture(depthTex, msc.xy).r;
-                    if (md < 0.9998 && !isHandDepth(md)) {
+                    if (md < 0.9998 && !isHandPixel(materialTex, msc.xy)) {
                         vec3 mv = screenToView(vec3(msc.xy - jitterUV, md), projInv);
                         if (mv.z > mid.z) {
                             residual = mv.z - mid.z;
@@ -246,7 +245,7 @@ vec4 traceSSR(
         for (int x = 0; x < 2; ++x) {
             ivec2 pixel = clamp(ivec2(floor(p)) + ivec2(x,y), ivec2(0), size - 1);
             int material = int(texelFetch(materialTex, pixel, 0).b * 255.0 + 0.5);
-            if (material == MAT_PLAYER || material == MAT_HAND) continue;
+            if (material == MAT_PLAYER || isHandMaterial(material)) continue;
             float w = (x == 0 ? 1.0 - f.x : f.x) * (y == 0 ? 1.0 - f.y : f.y);
             sum += vec4(texelFetch(colorTex, pixel, 0).rgb, 1.0) * w;
         }

@@ -14,6 +14,7 @@
 
 uniform sampler2D colortex0; // TAA-resolved HDR scene
 uniform sampler2D colortex6; // Exposed multi-scale HDR bloom
+uniform sampler2D colortex2;
 uniform sampler2D depthtex0;
 
 uniform mat4 gbufferProjection;
@@ -153,7 +154,7 @@ void main() {
     vec2 res = vec2(max(viewWidth, 1.0), max(viewHeight, 1.0));
     vec2 texel = 1.0 / res;
     float centerDepth = texture(depthtex0, texcoord).r;
-    bool isHand = isHandDepth(centerDepth);
+    bool isHand = isHandPixel(colortex2, texcoord);
     bool isSky  = centerDepth >= 0.9999;
 
     float effSharpness = CAS_SHARPENING;
@@ -179,11 +180,11 @@ void main() {
             vec2 uvMax = vec2(1.0) - uvMin;
             vec2 rUV = clamp(texcoord + caShift, uvMin, uvMax);
             vec2 bUV = clamp(texcoord - caShift, uvMin, uvMax);
-            if (!isHandDepth(texture(depthtex0, rUV).r)) {
+            if (!isHandPixel(colortex2, rUV)) {
                 float rShift = sanitizeFinalHDR(texture(colortex0, rUV).rgb).r;
                 hdrColor.r = mix(hdrColor.r, min(rShift, hdrColor.r * 1.35 + 0.08), 0.72);
             }
-            if (!isHandDepth(texture(depthtex0, bUV).r)) {
+            if (!isHandPixel(colortex2, bUV)) {
                 float bShift = sanitizeFinalHDR(texture(colortex0, bUV).rgb).b;
                 hdrColor.b = mix(hdrColor.b, min(bShift, hdrColor.b * 1.35 + 0.08), 0.72);
             }

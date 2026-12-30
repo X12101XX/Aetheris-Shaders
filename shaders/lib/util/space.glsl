@@ -1,18 +1,29 @@
 // ==============================================================================
-// Aetheris Shaders — Coordinate Transforms, Hand-Depth Guard & Shadow Distortion
+// Aetheris Shaders — Coordinate Transforms, Hand Material Mask & Shadow Distortion
 // ==============================================================================
 #ifndef AETHERIS_SPACE_GLSL
 #define AETHERIS_SPACE_GLSL
 
+#include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
 
-// Iris scales first-person hand NDC Z by MC_HAND_DEPTH = 0.125 -> depth in [0.4375, 0.5625].
-// Using 0.565 safely captures every hand pixel (even extended swords at high FOV) while staying
-// strictly below any real world block at near=0.05.
-const float HAND_DEPTH_THRESHOLD = 0.565;
+// Near-plane scenery can have the same depth as the hand. Fetch discrete
+// IDs without interpolation, even for jittered or reprojected coordinates.
+int materialAt(sampler2D materials, ivec2 pixel) {
+    return int(texelFetch(materials, pixel, 0).b * 255.0 + 0.5);
+}
 
-bool isHandDepth(float depth) {
-    return depth <= HAND_DEPTH_THRESHOLD;
+int materialAt(sampler2D materials, vec2 uv) {
+    ivec2 size = textureSize(materials, 0);
+    return materialAt(materials, clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1));
+}
+
+bool isHandMaterial(int id) {
+    return id == MAT_HAND || id == MAT_HAND_TRANSLUCENT;
+}
+
+bool isHandPixel(sampler2D materials, vec2 uv) {
+    return isHandMaterial(materialAt(materials, uv));
 }
 
 // Rasterization adds this offset, while the projection uniforms stay unjittered.

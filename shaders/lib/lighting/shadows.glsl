@@ -264,6 +264,7 @@ float sampleTranslucentShadow(sampler2D opaqueDepth, sampler2D casterData,
 // ------------------------------------------------------------------------------
 float computeContactShadow(
     sampler2D depthTex,
+    sampler2D materialTex,
     vec3 viewPos,
     vec3 viewLightDir,
     mat4 proj,
@@ -298,7 +299,7 @@ float computeContactShadow(
         if (sc.x <= 0.002 || sc.x >= 0.998 || sc.y <= 0.002 || sc.y >= 0.998 || sc.z <= 0.0 || sc.z >= 1.0) break;
 
         float sampledDepth = texture(depthTex, sc.xy).r;
-        if (sampledDepth < 0.9998 && !isHandDepth(sampledDepth)) { // Ignore sky & hand
+        if (sampledDepth < 0.9998 && !isHandPixel(materialTex, sc.xy)) { // Ignore sky & hand
             vec3 sceneView = screenToView(vec3(sc.xy - jitterUV, sampledDepth), projInv);
             float zDiff = sceneView.z - rayPos.z;
             if (zDiff > minZDiff && zDiff < thickness) {

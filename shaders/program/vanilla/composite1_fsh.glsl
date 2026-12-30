@@ -7,6 +7,7 @@
 #endif
 
 uniform sampler2D colortex0;
+uniform sampler2D colortex2;
 uniform sampler2D depthtex0;
 uniform vec3 fogColor;
 uniform float far;
@@ -24,7 +25,7 @@ void main() {
     vec3 col = texture(colortex0, texcoord).rgb;
     float depth = texture(depthtex0, texcoord).r;
     bool isSky  = depth >= 0.9999;
-    bool isHand = isHandDepth(depth);
+    bool isHand = isHandPixel(colortex2, texcoord);
 
     if (!isHand) {
         float dist = far;

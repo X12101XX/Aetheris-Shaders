@@ -178,9 +178,43 @@ def check_end(ctx):
     print("PASS End skybox, fallback sky, ambient and full-bright material")
 
 
+def check_hand_mask(ctx):
+    # Interpolating IDs 15 and 17 would invent MAT_HAND (16) at their edge.
+    lib = preprocess(str(ROOT / "lib/util/space.glsl"))
+    frag = "#version 430 core\n" + lib + """
+        uniform sampler2D materials;
+        in vec2 texcoord;
+        out vec4 color;
+        void main() {
+            vec2 uv = texcoord + vec2(0.124, 0.0);
+            color = vec4(float(isHandPixel(materials, uv)));
+        }
+    """
+    program = ctx.program(vertex_shader=VERTEX, fragment_shader=frag)
+    ids = [15, 17, 16, 25]
+    materials = ctx.texture((4, 1), 4, bytes(b for i in ids for b in (0, 0, i, 255)))
+    materials.use(0)
+    target = ctx.simple_framebuffer((4, 1))
+    target.use()
+    ctx.vertex_array(program, []).render(vertices=3)
+    assert list(target.read(components=1)) == [0, 0, 255, 255]
+
+    # A surface 0.1 blocks away has depth 0.5, inside the hand depth range.
+    scene = Screen(ctx, "composite1.fsh", PROFILES["ALL_OFF"])
+    scene.fill("colortex0", 1, 1, 1, 1)
+    scene.fill("depthtex0", 0.5)
+    scene.program["isEyeInWater"].value = 2
+    for mat in (0, 15, 16, 17):
+        scene.fill("colortex2", 0, 0, mat/255, 1)
+        color = unpack("4f", scene.draw())
+        assert (color[2] > 0.9999) == (mat == 16), (mat, color)
+    print("PASS nearest hand IDs and near-plane world immersion fog")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     check_overlay(context)
     check_beacon(context)
     check_halation(context)
     check_end(context)
+    check_hand_mask(context)

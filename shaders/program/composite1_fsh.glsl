@@ -82,11 +82,10 @@ vec3 sampleHeatDistortedScene(vec2 uv, float centerDepth, bool isSky, bool isHan
     for (int i = 0; i < 3; i++) {
         vec2 tapUV = clamp(uv - vec2(0.0, tapPy[i] * resScale * texel.y), vec2(0.002), vec2(0.998));
         float td = texture(depthtex0, tapUV).r;
-        if (isHandDepth(td) || td >= 0.9998) continue;
+        if (td >= 0.9998) continue;
         if (!isSky && td > centerDepth + 0.004) continue;
 
-        vec4 ml = texture(colortex2, tapUV);
-        int tapMat = int(floor(ml.b * 255.0 + 0.5));
+        int tapMat = materialAt(colortex2, tapUV);
         float srcHeat = 0.0;
         if (tapMat == MAT_FIRE || tapMat == MAT_SOUL_FIRE) {
             srcHeat = 1.0;
@@ -116,7 +115,7 @@ vec3 sampleHeatDistortedScene(vec2 uv, float centerDepth, bool isSky, bool isHan
 
     vec2 shimmerUV = clamp(uv + offsetPx * texel, vec2(0.002), vec2(0.998));
     float shimmerDepth = texture(depthtex0, shimmerUV).r;
-    if (isHandDepth(shimmerDepth) || (!isSky && shimmerDepth < centerDepth - 0.002)) {
+    if (isHandPixel(colortex2, shimmerUV) || (!isSky && shimmerDepth < centerDepth - 0.002)) {
         return baseCol;
     }
 
@@ -624,7 +623,7 @@ void applyNetherVolumetricAtmosphere(
 void main() {
     float depth = texture(depthtex0, texcoord).r;
     bool isSky  = depth >= 0.9999;
-    bool isHand = isHandDepth(depth);
+    bool isHand = isHandPixel(colortex2, texcoord);
 
     vec3 viewPos  = screenToView(vec3(texcoord, isSky ? 1.0 : depth), gbufferProjectionInverse);
     vec3 feetPos  = viewToFeet(viewPos, gbufferModelViewInverse);

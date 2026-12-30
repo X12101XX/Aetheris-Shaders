@@ -61,7 +61,7 @@ float computeGTAO(vec2 uv, vec3 viewPos, vec3 viewN, vec2 jitterUV, float dither
                 continue;
             }
             float sd = texture(depthtex0, sampleUV).r;
-            if (sd >= 0.9998 || isHandDepth(sd)) continue;
+            if (sd >= 0.9998 || isHandPixel(colortex2, sampleUV)) continue;
 
             vec3 sampleView = screenToView(vec3(sampleUV - jitterUV, sd), gbufferProjectionInverse);
             vec3 diff = sampleView - viewPos;
@@ -95,14 +95,14 @@ float computeGTAO(vec2 uv, vec3 viewPos, vec3 viewN, vec2 jitterUV, float dither
 
 void main() {
     float depth = texture(depthtex0, texcoord).r;
-    if (depth >= 0.9999 || isHandDepth(depth)) {
+    if (depth >= 0.9999) {
         outAOContact = vec4(1.0, 1.0, 0.0, 1.0);
         return;
     }
 
     vec4 matLight = texture(colortex2, texcoord);
     int matId = int(floor(matLight.b * 255.0 + 0.5));
-    if (matId == MAT_FIRE || matId == MAT_SOUL_FIRE || matId == MAT_LAVA || matId == MAT_LIGHTNING || matId == MAT_BEACON || matId == MAT_HAND) {
+    if (matId == MAT_FIRE || matId == MAT_SOUL_FIRE || matId == MAT_LAVA || matId == MAT_LIGHTNING || matId == MAT_BEACON || isHandMaterial(matId)) {
         outAOContact = vec4(1.0, 1.0, 0.0, 1.0);
         return;
     }
@@ -139,7 +139,7 @@ void main() {
         float dist = max(-viewPos.z, 0.25);
         float slopeOff = mix(1.5, 0.8, saturate(ndl));
         vec3 contactOrigin = viewPos + viewGeoN * clamp(dist * 0.012 * slopeOff, 0.028, 0.09);
-        contact = computeContactShadow(depthtex0, contactOrigin, viewLightDir, gbufferProjection, gbufferProjectionInverse, jitterUV);
+        contact = computeContactShadow(depthtex0, colortex2, contactOrigin, viewLightDir, gbufferProjection, gbufferProjectionInverse, jitterUV);
     }
 #endif
 

@@ -29,12 +29,6 @@ in vec2 texcoord;
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec4 outHistory;
 
-bool isHandPixel(vec2 uv, float depth) {
-    if (isHandDepth(depth)) return true;
-    int matId = int(floor(texture(colortex2, uv).b * 255.0 + 0.5));
-    return matId == MAT_HAND;
-}
-
 vec3 rgbToYCoCg(vec3 c) {
     float co = c.r - c.b;
     float t  = c.b + co * 0.5;
@@ -116,8 +110,7 @@ void main() {
     outHistory = vec4(rawCol, raw.a);
     return;
 #else
-    float rawDepth = texture(depthtex0, texcoord).r;
-    if (isHandPixel(texcoord, rawDepth)) {
+    if (isHandPixel(colortex2, texcoord)) {
         vec3 handCol = max(texture(colortex0, texcoord).rgb, vec3(0.0));
         outColor   = vec4(handCol, 1.0);
         outHistory = vec4(handCol, 1.0);
@@ -127,7 +120,7 @@ void main() {
     vec2 jitterUV = halton23(frameCounter) * texel;
     vec2 sampleUV = clamp(texcoord + jitterUV, vec2(0.0), vec2(1.0));
     float dC = texture(depthtex0, sampleUV).r;
-    if (isHandPixel(sampleUV, dC)) {
+    if (isHandPixel(colortex2, sampleUV)) {
         vec3 handCol = max(texture(colortex0, texcoord).rgb, vec3(0.0));
         outColor   = vec4(handCol, 1.0);
         outHistory = vec4(handCol, 1.0);
@@ -153,7 +146,8 @@ void main() {
     float dU = texture(depthtex0, uvU).r;
     float closestDepth = min(dC, min(min(dL, dR), min(dD, dU)));
 
-    if (isHandDepth(closestDepth) || isHandPixel(uvL, dL) || isHandPixel(uvR, dR) || isHandPixel(uvD, dD) || isHandPixel(uvU, dU)) {
+    if (isHandPixel(colortex2, uvL) || isHandPixel(colortex2, uvR)
+            || isHandPixel(colortex2, uvD) || isHandPixel(colortex2, uvU)) {
         outColor   = vec4(current, 1.0);
         outHistory = vec4(current, playerVis);
         return;
@@ -181,8 +175,7 @@ void main() {
         for (int y = -1; y <= 1; y++) {
             vec2 offUV = clamp(sampleUV + vec2(float(x), float(y)) * texel, vec2(0.0), vec2(1.0));
             if (x != 0 && y != 0) {
-                float diagD = texture(depthtex0, offUV).r;
-                if (isHandPixel(offUV, diagD)) continue;
+                if (isHandPixel(colortex2, offUV)) continue;
             }
             vec3 s = max(texture(colortex0, offUV).rgb, vec3(0.0));
             if (any(isnan(s)) || any(isinf(s))) s = current;

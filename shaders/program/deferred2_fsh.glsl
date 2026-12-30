@@ -90,7 +90,7 @@ void main() {
     float depth = texelFetch(depthtex0, pixel, 0).r;
     vec4 current = max(texelFetch(colortex11, pixel, 0), vec4(0.0));
     if (any(isnan(current)) || any(isinf(current))) current = vec4(0.0);
-    if (depth >= 0.9999 || isHandDepth(depth)) {
+    if (depth >= 0.9999 || isHandMaterial(materialAt(colortex2, pixel))) {
         outNoiseSky = vec4(0.0, 0.0, 0.0, current.a);
         outHistMeta = vec4(0.0);
         outAtrousIn = vec4(current.rgb, 0.0);
@@ -114,7 +114,7 @@ void main() {
             ivec2 p = pixel + ivec2(x, y);
             if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, size))) continue;
             float d = texelFetch(depthtex0, p, 0).r;
-            if (d >= 0.9999 || isHandDepth(d)) continue;
+            if (d >= 0.9999 || isHandMaterial(materialAt(colortex2, p))) continue;
             vec3 pos = screenToView(vec3(uv + vec2(x, y) / vec2(size), d), gbufferProjectionInverse);
             if (abs(dot(pos - viewPos, viewN)) > max(0.025, -viewPos.z * 0.0015)) continue;
             if (dot(viewN, decodeNormal(texelFetch(colortex1, p, 0).zw)) < 0.90) continue;

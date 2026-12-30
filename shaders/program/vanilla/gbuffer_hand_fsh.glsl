@@ -1,5 +1,6 @@
 // Minimal vanilla-like first-person hand G-buffer writer for Nether / End.
 // Writes all 4 G-buffer targets so deferred1 lights the hand accurately without double-darkening.
+#include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
 
 uniform sampler2D gtexture;
@@ -22,6 +23,6 @@ void main() {
     vec3 n = safeNormalize(viewNormal);
     outAlbedo   = vec4(srgbToLinear(tex.rgb * glcolor.rgb), 1.0);
     outNormals  = vec4(encodeNormal(n), encodeNormal(n));
-    outMatLight = vec4(lmcoord.x, lmcoord.y, 0.0, 1.0);
+    outMatLight = vec4(lmcoord, float(MAT_HAND) / 255.0, 1.0);
     outPBR      = vec4(0.1, 0.04, 0.1, 0.0);
 }
