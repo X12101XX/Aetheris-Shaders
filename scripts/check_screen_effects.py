@@ -342,6 +342,48 @@ def check_water(ctx):
     print("PASS shallow water bounds and underwater held glass at three scene depths")
 
 
+def check_entity_jitter(ctx):
+    # Replace the legacy fixed-function inputs with a single test vertex.
+    vertex = (0.125, 0.25, 0.75, 2.0)
+    constants = {
+        "gl_TextureMatrix[0]": "mat4(1)", "gl_TextureMatrix[1]": "mat4(1)",
+        "gl_MultiTexCoord0": "vec4(0)", "gl_MultiTexCoord1": "vec4(0)",
+        "gl_NormalMatrix": "mat3(1)", "gl_Normal": "vec3(0, 0, 1)",
+        "gl_Color": "vec4(1)", "gl_Vertex": "vec4(0.125, 0.25, 0.75, 2.0)",
+        "gl_ModelViewMatrix": "mat4(1)", "gl_ProjectionMatrix": "mat4(1)",
+    }
+    ctx.simple_framebuffer((1, 1)).use()
+    output = ctx.buffer(reserve=16)
+    for world in ("", "world-1/"):
+        sequences = []
+        for shader in ("entities", "armor_glint", "entities_glowing"):
+            src = preprocess(str(ROOT / f"{world}gbuffers_{shader}.vsh"))
+            src = src.replace("#version 330 compatibility", """#version 430 core
+#define MC_RENDER_STAGE_HAND_SOLID 7
+#define MC_RENDER_STAGE_HAND_TRANSLUCENT 8""")
+            for name, value in constants.items():
+                src = src.replace(name, value)
+            program = ctx.program(vertex_shader=src, varyings=["gl_Position"])
+            program["viewWidth"].value = 1920.0
+            program["viewHeight"].value = 1080.0
+            vao = ctx.vertex_array(program, [])
+            sequence = []
+            for stage in (0, 7, 8):
+                program["renderStage"].value = stage
+                for frame in range(16):
+                    program["frameCounter"].value = frame
+                    vao.transform(output, vertices=1)
+                    pos = unpack("4f", output.read())
+                    if stage:
+                        assert pos == vertex, (stage, pos)
+                    else:
+                        assert pos[2:] == vertex[2:]
+                        sequence.append(pos)
+            sequences.append(sequence)
+        assert sequences[0] == sequences[1] == sequences[2] and len(set(sequences[0])) == 16
+    print("PASS entity, armor glint and outline positions over 16 TAA frames and both hand stages")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     check_overlay(context)
@@ -352,3 +394,4 @@ if __name__ == "__main__":
     check_taa(context)
     check_atmosphere(context)
     check_water(context)
+    check_entity_jitter(context)
