@@ -19,10 +19,40 @@ struct MacroEmitterCell {
     vec4 centroidAndCnt;  // xyz = flux-weighted 3D centroid in voxel space, a = emitter voxel count
 };
 
+// One workgroup covers 4^3 macro cells (16^3 blocks). A receiver tile's
+// 5^3 neighbourhood contains every emitter within 32 blocks, even at edges.
+struct EmitterTile {
+    int count;
+    int cells[64];
+};
+struct EmitterRange {
+    int tileCount;
+    int lightCount;
+    int starts[125]; // first rank << 9 | tile index, empty tiles omitted
+};
+
 layout(std430, binding = 1) buffer MacroEmitterBuffer {
     MacroEmitterCell macroCells[32768];
     uvec4 nearbyEmitters[32768];
+    EmitterTile emitterTiles[512];
+    EmitterRange emitterRanges[512];
 };
+
+int emitterTileIndex(ivec3 tile) {
+    return tile.x + (tile.y << 3) + (tile.z << 6);
+}
+
+// Binary search the compact prefix table. rank is in [0, lightCount).
+int activeMacroCell(int region, int rank) {
+    int lo = 0, hi = emitterRanges[region].tileCount;
+    while (hi - lo > 1) {
+        int mid = (lo + hi) >> 1;
+        if ((emitterRanges[region].starts[mid] >> 9) <= rank) lo = mid;
+        else hi = mid;
+    }
+    int entry = emitterRanges[region].starts[lo];
+    return emitterTiles[entry & 511].cells[rank - (entry >> 9)];
+}
 
 int macroCellIndex(ivec3 mc) {
     return mc.x + (mc.y << 5) + (mc.z << 10);
@@ -776,6 +806,35 @@ vec3 sampleCosineHemisphere(vec2 u, vec3 n) {
 }
 
 #ifdef VOXEL_USE_MACRO_SSBO
+struct LightReservoir {
+    vec3 position;
+    vec3 chroma;
+    float weight;
+};
+
+// Use the same target function in both proposals. Storing normalized colour
+// cancels the selected light's pHat without clipping its inverse probability.
+void offerEmitter(inout LightReservoir reservoir, MacroEmitterCell cell,
+                  vec3 origin, vec3 normal, bool inner, float scale, float randomValue) {
+    vec3 delta = cell.centroidAndCnt.xyz - origin;
+    float d2 = dot(delta, delta);
+    if (d2 <= 9.0 || d2 >= 1024.0) return;
+    float dist = sqrt(d2);
+    float cosine = max(dot(normal, delta) / dist, 0.0);
+    // Every centroid within 8 blocks is guaranteed to be in the 5^3 mask.
+    float outer = smoothstep(6.0, 8.0, maxOf(abs(delta)));
+    float share = inner ? 1.0 - outer : outer;
+    float falloff = smoothstep(3.0, 5.0, dist) * (1.0 - smoothstep(26.0, 32.0, dist));
+    float power = luminance(cell.fluxAndWeight.rgb);
+    float weight = power * cosine * falloff * share * scale / (d2 + 1.2);
+    if (weight <= 0.0) return;
+    reservoir.weight += weight;
+    if (randomValue * reservoir.weight < weight) {
+        reservoir.position = cell.centroidAndCnt.xyz;
+        reservoir.chroma = cell.fluxAndWeight.rgb / power;
+    }
+}
+
 // ------------------------------------------------------------------------------
 // Full Pure 3D Voxel Ray-Traced Colored Lighting & Multi-Bounce Diffuse GI
 //   Stream A: Stratified Cosine-Weighted Hemisphere DDA (RT_SAMPLES)
@@ -903,118 +962,47 @@ vec3 evaluateVoxelColoredLighting(
     outSkyRTVis = saturate(skyVisAccum * invHemi);
 
     // --------------------------------------------------------------------------
-    // Stream B: Unbiased RIS Next-Event Estimation on 32^3 Macro-Emitter SSBO
-    //   - Inner 5x5x5 deterministic scan (+-10 blocks) -> zero missed nearby lights
-    //   - Stratified outer candidates (+-32 blocks) -> rich distant colored fill
-    // --------------------------------------------------------------------------
+    // Stream B: complementary deterministic and stratified active-light proposals.
     const int NEE_COUNT = RT_NEE_SAMPLES;
+    LightReservoir reservoirs[NEE_COUNT];
+    for (int k = 0; k < NEE_COUNT; k++)
+        reservoirs[k] = LightReservoir(vec3(0.0), vec3(0.0), 0.0);
 
-    vec3  resPos[NEE_COUNT];
-    vec3  resFlux[NEE_COUNT];
-    float resPHat[NEE_COUNT];
-    float resWSum[NEE_COUNT];
-    for (int k = 0; k < NEE_COUNT; k++) {
-        resPos[k]  = vec3(0.0);
-        resFlux[k] = vec3(0.0);
-        resPHat[k] = 0.0;
-        resWSum[k] = 0.0;
-    }
-
-    float rngState = ignTemporal(pixelCoord + vec2(17.3, 91.7), frameCounter * 3 + 5);
-
-    // Bits enumerate the same 5x5x5 neighbourhood in x-major order.
+    vec2 randomSeed = rotation * 127.0;
     for (int group = 0; group < 4; ++group) {
         uint bits = nearby[group];
         while (bits != 0u) {
             int i = group * 32 + findLSB(bits);
             bits &= bits - 1u;
             ivec3 mc = centerMC + ivec3(i % 5, (i / 5) % 5, i / 25) - 2;
-            MacroEmitterCell cell = macroCells[macroCellIndex(mc)];
-            vec3 ePos  = cell.centroidAndCnt.xyz;
-            vec3 toE   = ePos - originV;
-            float d2   = dot(toE, toE);
-            if (d2 <= 9.0) continue; // Fully covered by the near field.
-            vec3 L = toE * inversesqrt(d2);
-            float ndl = max(dot(worldSurfN, L), 0.06);
-            float areaSoft = 1.2 + cell.centroidAndCnt.a * 0.12;
-            float pHat = luminance(cell.fluxAndWeight.rgb) * ndl / (d2 + areaSoft);
-            if (pHat <= 1e-5) continue;
-
-            // Assign cell deterministically across reservoir slots via hashed bucket
+            int idx = macroCellIndex(mc);
             int slot = int(fract(hash13(vec3(mc)) + seedA) * float(NEE_COUNT));
-            slot = clamp(slot, 0, NEE_COUNT - 1);
-            resWSum[slot] += pHat;
-            rngState = fract(rngState + 0.7548776662466927);
-            if (rngState * resWSum[slot] < pHat) {
-                resPos[slot]  = ePos;
-                resFlux[slot] = cell.fluxAndWeight.rgb;
-                resPHat[slot] = pHat;
-            }
+            offerEmitter(reservoirs[slot], macroCells[idx], originV, worldSurfN,
+                         true, 1.0, hash13(vec3(randomSeed, float(i))));
         }
     }
 
-    // Far-field candidates spanning up to eight macro cells.
-    const int OUTER_CANDS = min(24, RT_NEE_SAMPLES * 3);
-    for (int i = 0; i < OUTER_CANDS; i++) {
-        vec3 r3 = hash33(vec3(pixelCoord * 0.5 + float(i) * 13.7, float(frameCounter & 63)));
-        ivec3 off = ivec3(floor((r3 * 2.0 - 1.0) * 8.0));
-        if (all(lessThanEqual(abs(off), ivec3(2)))) continue; // already covered in inner scan
-        ivec3 mc = centerMC + off;
-        if (any(lessThan(mc, ivec3(0))) || any(greaterThanEqual(mc, MACRO_SIZE))) continue;
-
-        MacroEmitterCell cell = macroCells[macroCellIndex(mc)];
-        float wCell = cell.fluxAndWeight.a;
-        if (wCell <= 0.001) continue;
-
-        vec3 ePos  = cell.centroidAndCnt.xyz;
-        vec3 toE   = ePos - originV;
-        float d2   = dot(toE, toE);
-        if (d2 > 1600.0) continue;
-        vec3 L = toE * inversesqrt(max(d2, 0.04));
-        float ndl = max(dot(worldSurfN, L), 0.05);
-        float areaSoft = 1.6 + cell.centroidAndCnt.a * 0.15;
-        // Scale outer candidate pdf compensation (ratio of outer box cells to sample count)
-        float outerScale = 48.0 / float(OUTER_CANDS);
-        float pHat = luminance(cell.fluxAndWeight.rgb) * ndl / (d2 + areaSoft);
-        float wCand = pHat * outerScale;
-        if (wCand <= 1e-5) continue;
-
-        int slot = i % NEE_COUNT;
-        resWSum[slot] += wCand;
-        rngState = fract(rngState + 0.5698402909980532);
-        if (rngState * resWSum[slot] < wCand) {
-            resPos[slot]  = ePos;
-            resFlux[slot] = cell.fluxAndWeight.rgb;
-            resPHat[slot] = pHat;
-        }
+    // Enumerate sparse lists exactly. Dense lists get one sample per equal
+    // stratum with inverse inclusion probability N/K, including near entries
+    // whose contribution is already partially or fully covered by the mask.
+    int region = emitterTileIndex(centerMC / 4);
+    int count = emitterRanges[region].lightCount;
+    int samples = min(count, min(24, RT_NEE_SAMPLES * 3));
+    float stride = float(count) / float(max(samples, 1));
+    for (int i = 0; i < samples; ++i) {
+        int rank = min(int((float(i) + seedB) * stride), count - 1);
+        int idx = activeMacroCell(region, rank);
+        offerEmitter(reservoirs[i % NEE_COUNT], macroCells[idx], originV, worldSurfN,
+                     false, stride, hash13(vec3(randomSeed, float(i + 125))));
     }
 
-    // Trace exact 3D DDA shadow rays for the selected RIS reservoirs
     vec3 neeAccum = vec3(0.0);
     for (int k = 0; k < NEE_COUNT; k++) {
-        if (resPHat[k] <= 1e-5 || resWSum[k] <= 1e-5) continue;
-        // Keep attenuation stable while sampling a wider emitter for soft shadows.
-        vec3 toE = resPos[k] - originV;
-        float d2 = dot(toE, toE);
-        float dist = sqrt(max(d2, 0.01));
-        vec3 L = toE / dist;
-        float ndl = max(dot(worldSurfN, L), 0.0);
-        if (ndl <= 0.01) continue;
-
-        // Smooth transition with Stream A direct hits (wNear + wFar == 1.0)
-        float wFar = smoothstep(3.0, 5.0, dist);
-        if (wFar <= 0.001) continue;
-
+        LightReservoir r = reservoirs[k];
+        if (r.weight <= 0.0) continue;
         vec3 jit = hash33(vec3(pixelCoord + float(k) * 7.3, float(frameCounter & 31))) - 0.5;
-        vec3 targetV = resPos[k] + jit * 0.90;
-        vec3 vis = traceVoxelShadowRay(voxelAlbedoTex, originV, targetV, ivec3(floor(resPos[k])));
-        if (maxOf(vis) <= 0.001) continue;
-
-        float areaSoft = 1.2;
-        float contribW = (resWSum[k] / max(resPHat[k], 1e-5));
-        float atten = (ndl * wFar) / (d2 + areaSoft);
-        vec3 samp = resFlux[k] * vis * (atten * min(contribW, 24.0));
-        neeAccum += min(samp, vec3(12.0));
+        vec3 vis = traceVoxelShadowRay(voxelAlbedoTex, originV, r.position + jit * 0.90, ivec3(floor(r.position)));
+        neeAccum += r.chroma * vis * r.weight;
     }
     totalIrrad += neeAccum;
 

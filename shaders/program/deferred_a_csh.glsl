@@ -53,7 +53,7 @@ void buildEmitterMask(ivec3 center) {
             for (int x = -2; x <= 2; ++x) {
                 ivec3 mc = center + ivec3(x, y, z);
                 if (any(lessThan(mc, ivec3(0))) || any(greaterThanEqual(mc, MACRO_SIZE))) continue;
-                if (macroCells[macroCellIndex(mc)].fluxAndWeight.a <= 0.001) continue;
+                if (macroCells[macroCellIndex(mc)].fluxAndWeight.a <= 0.0) continue;
                 int bit = (z + 2) * 25 + (y + 2) * 5 + x + 2;
                 mask[bit >> 5] |= 1u << uint(bit & 31);
             }
@@ -62,9 +62,28 @@ void buildEmitterMask(ivec3 center) {
     nearbyEmitters[macroCellIndex(center)] = mask;
 }
 
+// The previous dispatch owns the tile lists. No cross-workgroup counter
+// reset or global synchronization is needed within either dispatch.
+void buildEmitterRange(ivec3 center) {
+    int region = emitterTileIndex(center);
+    int total = 0, tiles = 0;
+    for (int i = 0; i < 125; ++i) {
+        ivec3 t = center + ivec3(i % 5, (i / 5) % 5, i / 25) - 2;
+        if (any(lessThan(t, ivec3(0))) || any(greaterThanEqual(t, ivec3(8)))) continue;
+        int tile = emitterTileIndex(t);
+        int n = emitterTiles[tile].count;
+        if (n == 0) continue;
+        emitterRanges[region].starts[tiles++] = (total << 9) | tile;
+        total += n;
+    }
+    emitterRanges[region].tileCount = tiles;
+    emitterRanges[region].lightCount = total;
+}
+
 void main() {
     ivec3 vc = ivec3(gl_GlobalInvocationID.xyz);
     if (all(lessThan(vc, MACRO_SIZE))) buildEmitterMask(vc);
+    if (all(lessThan(vc, ivec3(8)))) buildEmitterRange(vc);
 
     bool writeToA = ((frameCounter & 1) == 0);
     vec4 albOcc = texelFetch(voxelAlbedoTex, vc, 0);

@@ -1,7 +1,7 @@
 // ==============================================================================
 // Aetheris Shaders — Deferred Compute Pass 0: 32^3 Macro-Emitter Light Grid
 // Aggregates each 4x4x4 voxel block cell into MacroEmitterBuffer (binding = 1)
-// with zero atomics for fast, unbiased RIS Next-Event Estimation!
+// and compacts active macro cells within each workgroup.
 // ==============================================================================
 
 #define VOXEL_USE_MACRO_SSBO
@@ -14,9 +14,13 @@ const ivec3 workGroups = ivec3(8, 8, 8);
 
 uniform sampler3D voxelEmitTex;
 
+shared int activeCount;
+
 void main() {
     ivec3 mc = ivec3(gl_GlobalInvocationID.xyz);
-    if (any(greaterThanEqual(mc, MACRO_SIZE))) return;
+    int tile = emitterTileIndex(ivec3(gl_WorkGroupID));
+    if (gl_LocalInvocationIndex == 0u) activeCount = 0;
+    barrier();
 
     ivec3 baseVC = mc * 4;
     vec3  fluxSum = vec3(0.0);
@@ -47,10 +51,14 @@ void main() {
 
     int idx = macroCellIndex(mc);
     if (wSum > 0.0001) {
+        int slot = atomicAdd(activeCount, 1);
+        emitterTiles[tile].cells[slot] = idx;
         macroCells[idx].fluxAndWeight  = vec4(fluxSum, wSum);
         macroCells[idx].centroidAndCnt = vec4(posSum / wSum, count);
     } else {
         macroCells[idx].fluxAndWeight  = vec4(0.0);
         macroCells[idx].centroidAndCnt = vec4(0.0);
     }
+    barrier();
+    if (gl_LocalInvocationIndex == 0u) emitterTiles[tile].count = activeCount;
 }
