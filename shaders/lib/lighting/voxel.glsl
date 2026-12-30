@@ -584,6 +584,30 @@ vec3 localEmitterLight(sampler3D albedoTex, sampler3D emitTex, vec3 origin, vec3
     return light;
 }
 
+// RGBA16F stores integers through 2048 exactly. A surface tag packs its
+// occupancy byte and three visibility bits (one light-facing side per axis).
+// Negative tags still identify emitters. Never feed directional sunlight
+// back into the isotropic, temporally accumulated RGB bounce.
+float cachedOccupancy(float tag) {
+    return tag < 0.0 ? tag : mod(tag, 256.0) / 255.0;
+}
+
+vec3 voxelSurfaceRadiance(vec4 cached, vec3 albedo, ivec3 face,
+                          vec3 lightDir, vec3 directColor) {
+    vec3 light = max(cached.rgb, vec3(0.0));
+#ifdef RT_GI
+#ifndef DIMENSION_NETHER
+    int axis = face.x != 0 ? 1 : (face.y != 0 ? 2 : 4);
+    if (cached.a >= 256.0 && ((int(cached.a) >> 8) & axis) != 0) {
+        float cosine = max(dot(vec3(face), lightDir), 0.0);
+        light += min(albedo, vec3(0.8)) * directColor * cosine
+               * (0.55 * INV_PI * float(RT_BOUNCE_STRENGTH) * 2.2);
+    }
+#endif
+#endif
+    return light;
+}
+
 // ------------------------------------------------------------------------------
 // Exact 3D Amanatides-Woo DDA Hemisphere Path-Trace Ray
 // Collects near direct emitters (wNear), multi-bounce GI, and sky transmittance
@@ -596,6 +620,7 @@ vec3 traceVoxelHemisphereRay(
     vec3 dir,
     int maxSteps,
     bool useBounceCache,
+    vec3 lightDir, vec3 directColor,
     ivec3 localAxis,
     vec4 first,
     out bool hitSky,
@@ -632,6 +657,7 @@ vec3 traceVoxelHemisphereRay(
     float t = 0.0;
 
     for (int i = 0; i < maxSteps; i++) {
+        ivec3 previous = vc;
         t = stepVoxel(vc, tMax, stepDir, invDir);
 
         if (!inVoxelBounds(vc)) {
@@ -669,7 +695,8 @@ vec3 traceVoxelHemisphereRay(
         if (occ >= 0.72) {
             // Opaque surface hit: gather multi-bounce cached radiance and terminate
             if (useBounceCache) {
-                vec3 bounce = max(texelFetch(voxelIrradTex, vc, 0).rgb, vec3(0.0));
+                vec3 bounce = voxelSurfaceRadiance(texelFetch(voxelIrradTex, vc, 0), vox.rgb,
+                                                   previous - vc, lightDir, directColor);
                 radiance += bounce * throughput;
             }
             return radiance;
@@ -701,7 +728,8 @@ vec4 traceVoxelReflectionRay(
     sampler3D voxelIrradTex,
     vec3 originV,
     vec3 dir,
-    int maxSteps
+    int maxSteps,
+    vec3 lightDir, vec3 directColor
 ) {
     ivec3 vc = ivec3(floor(originV));
     ivec3 stepDir = ivec3(
@@ -725,6 +753,7 @@ vec4 traceVoxelReflectionRay(
         return vec4(max(texelFetch(voxelIrradTex, vc, 0).rgb, vec3(0.0)), 1.0);
     vec3 throughput = vec3(1.0);
     for (int i = 0; i < maxSteps; i++) {
+        ivec3 previous = vc;
         stepVoxel(vc, tMax, stepDir, invDir);
 
         if (!inVoxelBounds(vc)) return vec4(0.0);
@@ -743,7 +772,8 @@ vec4 traceVoxelReflectionRay(
         }
 
         if (occ >= 0.72) {
-            vec3 rad = max(texelFetch(voxelIrradTex, vc, 0).rgb, vec3(0.0)) * 1.15;
+            vec3 rad = voxelSurfaceRadiance(texelFetch(voxelIrradTex, vc, 0), vox.rgb,
+                                             previous - vc, lightDir, directColor) * 1.15;
             return vec4(clamp(rad * throughput, vec3(0.0), vec3(18.0)), conf);
         } else if (occ >= 0.20 && occ < 0.42) {
             throughput *= mix(vec3(1.0), clamp(vox.rgb * 1.35, vec3(0.08), vec3(0.95)), 0.65);
@@ -854,6 +884,7 @@ vec3 evaluateVoxelColoredLighting(
     float skyLightHint,
     vec3 skyZenith,
     vec3 skyHorizon,
+    vec3 lightDir, vec3 directColor,
     int heldId1,
     int heldVal1,
     int heldId2,
@@ -937,7 +968,8 @@ vec3 evaluateVoxelColoredLighting(
         vec3 skyTrans = vec3(1.0);
         vec3 rayRad = traceVoxelHemisphereRay(
             voxelAlbedoTex, voxelEmitTex, voxelIrradTex,
-            originV, rayDir, MAX_STEPS, useBounceCache, axis, first, hitSky, skyTrans
+            originV, rayDir, MAX_STEPS, useBounceCache,
+            lightDir, directColor * smoothstep(0.0, 0.08, skyLightHint), axis, first, hitSky, skyTrans
         );
         hemiAccum += rayRad;
 

@@ -105,7 +105,7 @@ void main() {
         irrad = evaluateVoxelColoredLighting(
             voxelAlbedoTex, voxelEmitTex, voxelIrradATex,
             feetPos, cameraPosition, worldSurfN, worldGeoN,
-            reducedBudget, matLight.g, atm.skyZenith, atm.skyHorizon,
+            reducedBudget, matLight.g, atm.skyZenith, atm.skyHorizon, atm.lightDir, atm.directColor,
             heldItemId, heldBlockLightValue, heldItemId2, heldBlockLightValue2,
             gl_FragCoord.xy, frameCounter, skyRTVis, localLight
         );
@@ -113,7 +113,7 @@ void main() {
         irrad = evaluateVoxelColoredLighting(
             voxelAlbedoTex, voxelEmitTex, voxelIrradBTex,
             feetPos, cameraPosition, worldSurfN, worldGeoN,
-            reducedBudget, matLight.g, atm.skyZenith, atm.skyHorizon,
+            reducedBudget, matLight.g, atm.skyZenith, atm.skyHorizon, atm.lightDir, atm.directColor,
             heldItemId, heldBlockLightValue, heldItemId2, heldBlockLightValue2,
             gl_FragCoord.xy, frameCounter, skyRTVis, localLight
         );

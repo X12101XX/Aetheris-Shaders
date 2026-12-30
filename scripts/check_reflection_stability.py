@@ -346,9 +346,9 @@ void main() {
     bool sky;
     vec3 trans;
     vec4 first = texelFetch(volume, ivec3(start), 0);
-    traceVoxelHemisphereRay(volume, emptyGrid, emptyGrid, start, dir, 8, false,
+    traceVoxelHemisphereRay(volume, emptyGrid, emptyGrid, start, dir, 8, false, vec3(0), vec3(0),
                             ivec3(0,1,0), first, sky, trans);
-    vec4 reflection = traceVoxelReflectionRay(volume, emptyGrid, emptyGrid, start, dir, 8);
+    vec4 reflection = traceVoxelReflectionRay(volume, emptyGrid, emptyGrid, start, dir, 8, vec3(0), vec3(0));
     vec3 vis = traceVoxelShadowRay(volume, start, finish, ivec3(finish));
     result = vec4(voxel.a, vis.r, float(sky), 1.-reflection.a);
 }

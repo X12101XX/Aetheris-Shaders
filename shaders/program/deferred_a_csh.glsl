@@ -33,7 +33,6 @@ uniform vec3 cameraPosition;
 uniform vec3 previousCameraPosition;
 uniform vec3 sunPosition;
 uniform vec3 moonPosition;
-uniform vec3 fogColor;
 uniform float rainStrength;
 uniform float thunderStrength;
 uniform int frameCounter;
@@ -103,7 +102,7 @@ void main() {
     // change of shape or emission must never inherit the old surface.
     vec4 prev = readPrevIrrad(prevVC, writeToA);
     float tag = emit.a > 0.005 ? -emit.a : albOcc.a;
-    bool hasPrev = frameCounter > 0 && abs(prev.a - tag) < 0.001
+    bool hasPrev = frameCounter > 0 && abs(cachedOccupancy(prev.a) - tag) < 0.001
                 && !any(isnan(prev)) && !any(isinf(prev));
     vec3 prevRad = hasPrev ? max(prev.rgb, vec3(0.0)) : vec3(0.0);
 #ifdef RT_GI
@@ -120,6 +119,7 @@ void main() {
 #endif
 
     vec3 outRad = vec3(0.0);
+    int litAxes = 0;
 
     // Direct self-emission seeds the radiance cache cleanly for reflective/multi-bounce rays
     if (emit.a > 0.005) {
@@ -127,29 +127,14 @@ void main() {
     }
 
 #ifdef RT_GI
-    // Overworld sunlit direct bounce injection (shadow-map verified)
+#ifndef DIMENSION_NETHER
     vec3 sunDir  = viewDirToWorld(safeNormalize(sunPosition), gbufferModelViewInverse);
     vec3 moonDir = viewDirToWorld(safeNormalize(moonPosition), gbufferModelViewInverse);
     AtmosphereParams atm = computeAtmosphereParams(sunDir, moonDir, rainStrength, thunderStrength);
-    atm = applyNetherBiomeMood(atm, fogColor);
-
-    vec3 incoming = vec3(0.0);
-
-#ifndef DIMENSION_NETHER
-    vec3 vCenterFeet = voxelToFeetPos(vec3(vc) + 0.5, cameraPosition);
-    float distSq = dot(vCenterFeet.xz, vCenterFeet.xz);
-    if (distSq < shadowDistance * shadowDistance * 0.80 && atm.lightDir.y > 0.04) {
-        float df = 1.0;
-        mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
-                                           float(shadowMapResolution));
-        vec3 sc = feetToShadowScreen(vCenterFeet + vec3(0.0, 0.85, 0.0), shadowView, shadowProjection, df);
-        if (sc.x > 0.004 && sc.x < 0.996 && sc.y > 0.004 && sc.y < 0.996 && sc.z > 0.001 && sc.z < 0.999) {
-            float sd = textureLod(shadowtex1, sc.xy, 0.0).r;
-            if (sc.z <= sd + 0.0025) {
-                incoming += atm.directColor * max(atm.lightDir.y, 0.25) * 0.55;
-            }
-        }
-    }
+    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                       float(shadowMapResolution));
+    bool testSun = tag > 0.0 && atm.lightDir.y > 0.04
+                && dot(rel.xz, rel.xz) < shadowDistance * shadowDistance * 0.80;
 #endif
 
     // Trace 6 stochastic spherical DDA rays for multi-bounce colored diffuse propagation
@@ -173,6 +158,19 @@ void main() {
         float neighbor = texelFetch(voxelAlbedoTex, nbVC, 0).a;
         if (neighbor >= 0.72 && !partialVoxel(neighbor)) continue;
 
+#ifndef DIMENSION_NETHER
+        // Test the exposed face itself. The opposite side of a one-block
+        // roof or wall must never inherit this side's direct illumination.
+        if (testSun && dot(faceN, atm.lightDir) > 0.0) {
+            float df;
+            vec3 sc = feetToShadowScreen(rel + faceN * 0.55, shadowView, shadowProjection, df);
+            if (all(greaterThan(sc, vec3(0.004))) && all(lessThan(sc, vec3(0.996)))) {
+                float bias = abs(shadowProjection[2][2]) * 0.035;
+                if (sc.z <= textureLod(shadowtex1, sc.xy, 0.0).r + bias)
+                    litAxes |= 1 << (i / 2);
+            }
+        }
+#endif
         float u1 = fract(seedA + float(i) * 0.61803398875);
         float u2 = fract(seedB + float(i) * 0.38196601125);
         vec3 rayDir = sampleCosineHemisphere(vec2(u1, u2), faceN);
@@ -197,12 +195,8 @@ void main() {
 
         vec3 throughput = vec3(1.0);
         for (int s = 0; s < CACHE_STEPS; s++) {
-            if (!inVoxelBounds(rvc)) {
-#ifndef DIMENSION_NETHER
-                gather += mix(atm.skyHorizon, atm.skyZenith, safePow(saturate(rayDir.y), 0.7)) * throughput * 0.28;
-#endif
-                break;
-            }
+            // Escaping sky rays are evaluated at the receiver in Stream A.
+            if (!inVoxelBounds(rvc)) break;
             vec4 aHit = texelFetch(voxelAlbedoTex, rvc, 0);
             if (partialVoxel(aHit.a) && !hitsVoxelShape(aHit.a, origin - vec3(rvc), vec3(stepDir) * invDir, 256.0))
                 aHit.a = 0.0;
@@ -213,7 +207,7 @@ void main() {
             }
             if (aHit.a >= 0.72) {
                 vec4 bounce = readPrevIrrad(rvc + camDelta, writeToA);
-                if (abs(bounce.a - aHit.a) < 0.001)
+                if (abs(cachedOccupancy(bounce.a) - aHit.a) < 0.001)
                     gather += max(bounce.rgb, vec3(0.0)) * throughput * 0.72;
                 break;
             } else if (aHit.a >= 0.20 && aHit.a < 0.42) {
@@ -224,7 +218,7 @@ void main() {
         }
     }
 
-    incoming += gather * (1.0 / float(CACHE_RAYS));
+    vec3 incoming = gather * (1.0 / float(CACHE_RAYS));
     vec3 bounceAlb = min(albOcc.rgb, vec3(0.80));
     outRad += bounceAlb * incoming * (INV_PI * float(RT_BOUNCE_STRENGTH) * 2.2);
 #endif // RT_GI
@@ -237,6 +231,7 @@ void main() {
     if (stagger) alpha = 1.0 - sq(1.0 - alpha);
 #endif
     vec3 blended = mix(prevRad, outRad, alpha);
+    if (tag > 0.0) tag = round(tag * 255.0) + float(litAxes << 8);
     if (writeToA) imageStore(voxelIrradAImg, vc, vec4(blended, tag));
     else          imageStore(voxelIrradBImg, vc, vec4(blended, tag));
 }

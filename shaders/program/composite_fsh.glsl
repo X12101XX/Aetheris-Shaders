@@ -269,8 +269,8 @@ void main() {
                 vec3 vOrigin = feetToVoxelPos(frontFeet, cameraPosition) + wGeoN * 0.12;
                 if (inVoxelBounds(ivec3(floor(vOrigin)))) {
                     voxelRT = ((frameCounter & 1) == 0)
-                        ? traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradATex, vOrigin, worldRefl, 40)
-                        : traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradBTex, vOrigin, worldRefl, 40);
+                        ? traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradATex, vOrigin, worldRefl, 40, atm.lightDir, atm.directColor)
+                        : traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradBTex, vOrigin, worldRefl, 40, atm.lightDir, atm.directColor);
                 }
 #endif
                 vec4 worldRT = vec4(0.0);
@@ -446,8 +446,8 @@ void main() {
         vec3 vOrigin = feetToVoxelPos(frontFeet, cameraPosition) + wGeoN * 0.12;
         if (inVoxelBounds(ivec3(floor(vOrigin)))) {
             voxelRT = ((frameCounter & 1) == 0)
-                ? traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradATex, vOrigin, worldRefl, 40)
-                : traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradBTex, vOrigin, worldRefl, 40);
+                ? traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradATex, vOrigin, worldRefl, 40, atm.lightDir, atm.directColor)
+                : traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradBTex, vOrigin, worldRefl, 40, atm.lightDir, atm.directColor);
         }
 #endif
         vec4 worldRT = vec4(0.0);

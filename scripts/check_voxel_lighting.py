@@ -26,7 +26,12 @@ class Grid:
         self.ssbo = ctx.buffer(reserve=size)
         self.ssbo.bind_to_storage_buffer(1)
         self.reduce = ctx.compute_shader(source("deferred.csh"))
-        self.cache = ctx.compute_shader(source("deferred_a.csh"))
+        # Explicit bindings avoid driver-dependent image uniform assignment.
+        cache = source("deferred_a.csh")
+        for binding, image in enumerate(("voxelIrradAImg", "voxelIrradBImg"), 2):
+            cache = cache.replace(f"layout(rgba16f) writeonly uniform image3D {image}",
+                                  f"layout(rgba16f, binding={binding}) writeonly uniform image3D {image}")
+        self.cache = ctx.compute_shader(cache)
         self.textures = {}
         for i, name in enumerate(("voxelAlbedoTex", "voxelEmitTex", "voxelIrradATex", "voxelIrradBTex")):
             tex = ctx.texture3d((128, 128, 128), 4, dtype="f1" if i == 0 else "f2")
@@ -38,9 +43,11 @@ class Grid:
                     shader[name].value = i
             if i >= 2:
                 tex.bind_to_image(i, read=False)
-                self.cache[name[:-3] + "Img"].value = i
         self.cache["gbufferModelViewInverse"].write(pack("16f", *[int(i % 5 == 0) for i in range(16)]))
-        self.cache["sunPosition"].value = (0, 1, 0)
+        self.cache["shadowModelView"].write(pack("16f", *[int(i % 5 == 0) for i in range(16)]))
+        self.cache["shadowProjection"].write(pack("16f", 1/160, 0, 0, 0, 0, 1/160, 0, 0,
+                                                  0, 0, -1/256, 0, 0, 0, 0, 1))
+        self.cache["sunPosition"].value = (1, 1, 0)
         self.cache["moonPosition"].value = (0, -1, 0)
         self.shadow = ctx.texture((1, 1), 1, pack("f", 1.0), dtype="f4")
         self.shadow.use(4)
@@ -90,7 +97,7 @@ def check_outer_lights(grid):
     vec3 n = vec3(-1, 0, 0), localLight;
     float sky;
     vec3 light = evaluateVoxelColoredLighting(alb, emit, cache, p, vec3(0), n, n,
-        false, 0.0, vec3(0), vec3(0), 0, 0, 0, 0, vec2(i, 7), 5, sky, localLight);
+        false, 0.0, vec3(0), vec3(0), vec3(0), vec3(0), 0, 0, 0, 0, vec2(i, 7), 5, sky, localLight);
     results[i] = vec4(light * (dist*dist + 1.2) / float(RT_COLORED_LIGHT_STRENGTH), dist);
 """, 165)
     for r, g, b, d in values:
@@ -115,7 +122,37 @@ def check_outer_lights(grid):
     print("PASS active light ranks and distance-corrected irradiance at 165 positions")
 
 
+def check_sun_faces(grid):
+    # A deliberately unoccluded shadow map isolates the face selection.
+    # The same surface must reflect sunlight on its top/east but never
+    # on its underside/west, also after several cache feedback passes.
+    grid.block((64, 64, 64), 0.85)
+    for frame in range(5):
+        grid.dispatch(frame)
+    values = grid.evaluate("""
+    vec3 n = (i < 2 ? vec3(1,0,0) : vec3(0,1,0)) * ((i & 1) == 0 ? 1.0 : -1.0);
+    vec3 p = vec3(64.5) + n * 1.5;
+    vec3 sun = normalize(vec3(1,1,0));
+    bool sky;
+    vec3 trans;
+    vec3 diffuse = traceVoxelHemisphereRay(alb, emit, cache, p, -n, 8, true, sun,
+        vec3(1), ivec3(abs(n)), vec4(0), sky, trans);
+    vec4 spec = traceVoxelReflectionRay(alb, emit, cache, p, -n, 8, sun, vec3(1));
+    vec4 hit = texelFetch(cache, ivec3(64), 0);
+    results[i] = vec4(diffuse.r, spec.r, hit.r, cachedOccupancy(hit.a));
+""", 4)
+    for i, (diffuse, spec, bleed, occ) in enumerate(values):
+        assert bleed == 0 and isclose(occ, 217/255, abs_tol=1e-6), values
+        if i % 2 == 0:
+            assert min(diffuse, spec) > 0.1, values
+        else:
+            assert diffuse == spec == 0, values
+    grid.block((64, 64, 64), 0)
+    print("PASS one-block roof and wall, diffuse and specular, five frames")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     scene = Grid(context)
     check_outer_lights(scene)
+    check_sun_faces(scene)

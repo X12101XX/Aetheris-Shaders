@@ -144,31 +144,31 @@ void main() {
 
     vec3 envFallback = vec3(0.0);
     if (ssr.a < 0.995) {
+#ifdef DIMENSION_END
+        vec3 endShadowVec = dot(shadowLightPosition, shadowLightPosition) > 0.01 ? shadowLightPosition : sunPosition;
+        vec3 sunDir  = viewDirToWorld(safeNormalize(endShadowVec), gbufferModelViewInverse);
+#else
+        vec3 sunDir  = viewDirToWorld(safeNormalize(sunPosition), gbufferModelViewInverse);
+#endif
+        vec3 moonDir = viewDirToWorld(safeNormalize(moonPosition), gbufferModelViewInverse);
+        AtmosphereParams atm = computeAtmosphereParams(sunDir, moonDir, rainStrength, thunderStrength);
+        atm = applyNetherBiomeMood(atm, fogColor);
+
         // 2. 3D Voxel DDA Reflection (off-screen walls, geodes, torches, lava & Nether!)
         vec4 voxelRT = vec4(0.0);
 #ifdef RT_REFLECTIONS
         vec3 originV = feetToVoxelPos(feetPos, cameraPosition) + worldGeoN * 0.12;
         if (inVoxelBounds(ivec3(floor(originV)))) {
             if ((frameCounter & 1) == 0) {
-                voxelRT = traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradATex, originV, worldRefl, 48);
+                voxelRT = traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradATex, originV, worldRefl, 48, atm.lightDir, atm.directColor);
             } else {
-                voxelRT = traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradBTex, originV, worldRefl, 48);
+                voxelRT = traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradBTex, originV, worldRefl, 48, atm.lightDir, atm.directColor);
             }
         }
 #endif
 
         vec3 farFallback = vec3(0.0);
         if (voxelRT.a < 0.995) {
-#ifdef DIMENSION_END
-            vec3 endShadowVec = dot(shadowLightPosition, shadowLightPosition) > 0.01 ? shadowLightPosition : sunPosition;
-            vec3 sunDir  = viewDirToWorld(safeNormalize(endShadowVec), gbufferModelViewInverse);
-#else
-            vec3 sunDir  = viewDirToWorld(safeNormalize(sunPosition), gbufferModelViewInverse);
-#endif
-            vec3 moonDir = viewDirToWorld(safeNormalize(moonPosition), gbufferModelViewInverse);
-            AtmosphereParams atm = computeAtmosphereParams(sunDir, moonDir, rainStrength, thunderStrength);
-            atm = applyNetherBiomeMood(atm, fogColor);
-
             // 3. Overworld Shadow-Volume RT for far outdoor terrain beyond voxel grid
             vec4 worldRT = vec4(0.0);
 #ifndef DIMENSION_NETHER
