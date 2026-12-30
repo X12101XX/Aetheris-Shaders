@@ -14,6 +14,30 @@
 
 #include "/lib/util/math.glsl"
 
+// For an already known light-emitting sprite, look for the transparent
+// upper edge and a broad, coloured base. This is stable across animation
+// frames even when the centre of the flame happens to be transparent.
+int emittingFireSprite(sampler2D atlas, vec2 mid, vec2 halfSize) {
+    vec2 pixel = 1.0 / vec2(textureSize(atlas, 0));
+    if (any(lessThan(halfSize, 2.0 * pixel))) return 0;
+    vec2 top = mid - vec2(0.0, halfSize.y - 0.5 * pixel.y);
+    vec2 side = vec2(0.60 * halfSize.x, 0.0);
+    if (min(textureLod(atlas, top - side, 0.0).a,
+            textureLod(atlas, top + side, 0.0).a) > 0.20) return 0;
+
+    vec4 base = vec4(0.0);
+    for (int i = 0; i < 6; ++i) {
+        vec2 uv = mid + vec2(float(i % 3 - 1) * 0.62, i < 3 ? 0.32 : 0.56) * halfSize;
+        vec4 sampleCol = textureLod(atlas, uv, 0.0);
+        base += vec4(sampleCol.rgb * sampleCol.a, sampleCol.a);
+    }
+    if (base.a < 2.0) return 0;
+    vec3 c = base.rgb / base.a;
+    if (c.r > 0.50 && c.r > c.b * 1.40 && c.g > c.b) return MAT_FIRE;
+    if (min(c.g, c.b) > 0.45 && min(c.g, c.b) > c.r * 1.40) return MAT_SOUL_FIRE;
+    return 0;
+}
+
 int detectFireFallback(
     sampler2D tex,
     vec2 uv,

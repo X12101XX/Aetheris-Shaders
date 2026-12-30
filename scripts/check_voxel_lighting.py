@@ -282,6 +282,66 @@ def check_cauldron(grid):
     print("PASS cauldron materials, upper opening and occluded iron shell")
 
 
+def check_cache_emitters(grid):
+    # Seal five faces so the +X cache ray is the sole contributor. At
+    # frame 0 its X component is ~0.98 at y=105 (hit), ~0.48 at y=61
+    # (miss). A larger blue emitter behind the red torch catches misses.
+    blocks = []
+    for y in (105, 61):
+        for dx,dy,dz in ((0,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)):
+            pos = (64+dx, y+dy, 64+dz)
+            blocks.append(pos)
+            grid.block(pos, 0.85)
+        pos = (65,y,64)
+        blocks.append(pos)
+        grid.block(pos, 0.45, emission=(10, 0, 0, 0.32))
+        for dy in range(-2, 3):
+            for dz in range(-2, 3):
+                pos = (66, y+dy, 64+dz)
+                blocks.append(pos)
+                grid.block(pos, 1, emission=(0, 0, 10, 1))
+    grid.dispatch()
+    hit, miss = grid.evaluate("""
+        results[i] = texelFetch(cache, ivec3(64, i == 0 ? 105 : 61, 64), 0);
+    """, 2)
+    assert hit[0] > 0 and hit[2] == 0 and miss[0] == 0 and miss[2] > 0, (hit, miss)
+    for pos in blocks:
+        grid.block(pos, 0)
+    print("PASS cache ray terminates on a partial lamp and reaches the next lamp on a miss")
+
+
+def check_fire_fallback(ctx):
+    shader = ctx.compute_shader("#version 430 core\n" + source("lib/lighting/voxel.glsl") + """
+        layout(local_size_x = 1) in;
+        layout(std430, binding = 2) buffer Output { vec4 result; };
+        uniform sampler2D atlas;
+        void main() {
+            vec2 mid = vec2(0.5), halfSize = vec2(0.499);
+            int id = resolveEmissiveBlockId(0, 15, atlas, mid, halfSize);
+            vec4 a, e;
+            ivec3 vc;
+            bool valid;
+            packVoxelVertexData(vec3(0), vec3(0), vec4(2,3,4,15), id, atlas,
+                                mid, halfSize, vec3(1), vc, valid, a, e);
+            result = vec4(float(id), a.a, e.a, float(isEmissiveBlockId(10033)));
+        }
+    """)
+    out = ctx.buffer(reserve=16)
+    out.bind_to_storage_buffer(2)
+    tex = ctx.texture((16,16), 4)
+    tex.use(0)
+    for rgb, cutout, expected in (((255,120,20), True, 10017),
+                                  ((20,205,255), True, 10018),
+                                  ((255,110,20), False, 0)):
+        tex.write(bytes(c for y in range(16) for x in range(16)
+                        for c in (*rgb, 0 if cutout and y < 6 else 255)))
+        shader.run()
+        ctx.memory_barrier()
+        block, occ, fill, pickle = array("f", out.read())
+        assert block == expected and (occ < 0.72) == cutout and fill > 0 and pickle == 1
+    print("PASS stripped fire IDs, opaque lamp control and waterlogged sea pickle")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     scene = Grid(context)
@@ -292,3 +352,5 @@ if __name__ == "__main__":
     check_air_probes(scene)
     check_waterlogged_arms(scene)
     check_cauldron(scene)
+    check_cache_emitters(scene)
+    check_fire_fallback(context)

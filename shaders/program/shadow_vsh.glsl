@@ -35,18 +35,13 @@ out vec4 glcolor;
 out vec3 vWorldNormal;
 flat out float vBlockId;
 
-bool isEmissiveBlockId(int id) {
-    return (id == 10008 || id == 10009 || id == 10010 || id == 10016
-         || id == 10017 || id == 10018 || id == 10019 || id == 10020
-         || id == 10034 || (id >= 10021 && id <= 10029));
-}
-
 void main() {
     texcoord = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
     midTexCoord = mc_midTexCoord;
     tileHalfSize = abs(texcoord - mc_midTexCoord);
     glcolor  = gl_Color;
     int blockId = int(floor(mc_Entity.x + 0.5));
+    blockId = resolveEmissiveBlockId(blockId, at_midBlock.w, gtexture, mc_midTexCoord, tileHalfSize);
     vBlockId = float(blockId);
 
     vec2 rawLM = (gl_TextureMatrix[1] * gl_MultiTexCoord1).xy;

@@ -42,12 +42,6 @@ out vec2 tileHalfSize;
 flat out float vMatId;
 flat out vec3 vBlockCenterFeet;
 
-bool isTerrainEmissiveBlock(int id) {
-    return (id == 10008 || id == 10009 || id == 10010 || id == 10016
-         || id == 10017 || id == 10018 || id == 10019 || id == 10020
-         || id == 10034 || (id >= 10021 && id <= 10029));
-}
-
 void main() {
     texcoord = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
     midTexCoord = mc_midTexCoord;
@@ -59,6 +53,7 @@ void main() {
     vanillaAO = saturate(gl_Color.a);
 
     int blockId = int(floor(mc_Entity.x + 0.5));
+    blockId = resolveEmissiveBlockId(blockId, at_midBlock.w, gtexture, mc_midTexCoord, tileHalfSize);
     vMatId = float(mapBlockToMatId(blockId, gl_Normal.y, at_midBlock.y));
 
     vec4 viewPos = gl_ModelViewMatrix * gl_Vertex;
@@ -67,7 +62,7 @@ void main() {
 
     // Secondary voxelization write (ensures visible terrain & emitters near player are always fresh)
     bool hasValidMidBlock = dot(at_midBlock.xyz, at_midBlock.xyz) > 0.25;
-    bool isEmit = isTerrainEmissiveBlock(blockId) || (at_midBlock.w >= 2.0);
+    bool isEmit = isEmissiveBlockId(blockId) || (at_midBlock.w >= 2.0);
     bool writeVertex = isEmit ? ((gl_VertexID & 1) == 0) : ((gl_VertexID & 3) == 0);
     if (hasValidMidBlock) recordVoxelDetail(blockId, at_midBlock.xyz, feetPos, cameraPosition);
     if (hasValidMidBlock && writeVertex && blockId != 10001) {

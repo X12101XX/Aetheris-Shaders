@@ -209,8 +209,14 @@ void main() {
                 aHit.a = 0.0;
             vec4 eHit = aHit.a > 0.0 ? texelFetch(voxelEmitTex, rvc, 0) : vec4(0.0);
             if (eHit.a > 0.005 && (!isLavaCauldron(aHit.a) || seesCauldronLava(origin, rayDir, rvc))) {
-                gather += max(eHit.rgb, vec3(0.0)) * throughput;
-                if (aHit.a >= 0.72) break;
+                // Crossing a torch's cell does not imply hitting the emitter.
+                // Its projected area is accounted for by the sphere test.
+                float tHit;
+                if (aHit.a >= 0.72 || rayHitsEmitterSphere(origin, rayDir, vec3(rvc) + 0.5,
+                                                           emitterRadius(eHit.a), tHit)) {
+                    gather += max(eHit.rgb, vec3(0.0)) * throughput;
+                    break;
+                }
             }
             if (aHit.a >= 0.72) {
                 vec4 bounce = readPrevIrrad(rvc + camDelta, writeToA);

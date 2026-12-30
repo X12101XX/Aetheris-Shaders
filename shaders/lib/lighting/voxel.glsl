@@ -7,6 +7,7 @@
 
 #include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
+#include "/lib/util/fire.glsl"
 #include "/lib/lighting/voxel_shapes.glsl"
 
 const ivec3 VOXEL_SIZE = ivec3(128, 128, 128);
@@ -368,6 +369,21 @@ void classifyVoxelBlock(
     }
 }
 
+bool isEmissiveBlockId(int id) {
+    return (id >= 10008 && id <= 10010) || (id >= 10016 && id <= 10029)
+        || id == 10033 || id == 10034;
+}
+
+// Recover multipart fire at vertex time, including shadow-only/offscreen
+// geometry. The light attribute is independent of neighbouring light levels.
+int resolveEmissiveBlockId(int id, float light, sampler2D atlas, vec2 mid, vec2 halfSize) {
+    if (id > 0 || light < 2.0) return id;
+    int flame = emittingFireSprite(atlas, mid, halfSize);
+    if (flame == MAT_FIRE) return 10017;
+    if (flame == MAT_SOUL_FIRE) return 10018;
+    return id;
+}
+
 // Helper for vertex-stage voxelization (safe, non-atomic, only writes emitters when emit > 0.001)
 void packVoxelVertexData(
     vec3 feetPos,
@@ -415,6 +431,12 @@ void packVoxelVertexData(
                 || (blockId >= 10024 && blockId <= 10028) || blockLightAttr >= 2.0;
     vec3 hotLin = needHue ? sampleHotSubTileLin(gtex, midUV, halfSize, vertTint) : albLin;
     classifyVoxelBlock(blockId, blockLightAttr, albLin, hotLin, outAlbOcc, outEmit);
+    // Preserve unknown full lamps. A cutout with no recognizable flame hue
+    // can still contribute its sampled emission without blocking a whole cell.
+    if (blockId <= 0 && blockLightAttr >= 2.0 && midTex.a < 0.12) {
+        outAlbOcc.a = 0.45;
+        outEmit.a = 0.40;
+    }
 }
 
 // Advance one axis with the same Z/Y/X tie order for every voxel ray.
