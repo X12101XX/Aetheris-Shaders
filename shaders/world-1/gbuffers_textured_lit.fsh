@@ -1,4 +1,4 @@
 #version 430 compatibility
-/* RENDERTARGETS: 0 */
+/* RENDERTARGETS: 13 */
 #define DIMENSION_NETHER
 #include "/program/gbuffers_textured_lit_fsh.glsl"

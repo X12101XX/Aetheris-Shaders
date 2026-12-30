@@ -1,8 +1,8 @@
 #version 330 compatibility
-/* RENDERTARGETS: 0 */
+/* RENDERTARGETS: 13 */
 // ==============================================================================
 // Aetheris Shaders — Dedicated Lightning Bolt FSH (Blazing Electric Plasma + Bloom)
-// Runs in the forward translucent HDR pass AFTER deferred2 with additive blending
+// Adds RGB to the forward overlay without changing its coverage
 // (blend.gbuffers_lightning = SRC_ALPHA ONE ZERO ONE) so Minecraft's 4 nested
 // lightning bolt shells stack into an incandescent white-hot plasma core wrapped
 // in an electric sapphire-violet corona that blasts cleanly into 3-scale HDR Bloom!

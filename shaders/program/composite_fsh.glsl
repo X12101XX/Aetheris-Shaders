@@ -13,6 +13,7 @@
 #include "/lib/lighting/shadow_history.glsl"
 #include "/lib/lighting/voxel.glsl"
 #include "/lib/water/water.glsl"
+#include "/lib/water/thickness.glsl"
 #ifndef DIMENSION_NETHER
 #include "/lib/atmosphere/clouds.glsl"
 #include "/lib/lighting/raytrace.glsl"
@@ -23,6 +24,7 @@ uniform sampler2D colortex2;
 uniform sampler2D colortex5;
 uniform sampler2D colortex6;
 uniform sampler2D colortex7;
+uniform sampler2D colortex13;
 uniform sampler2D depthtex0;
 uniform sampler2D depthtex1;
 uniform sampler3D voxelAlbedoTex;
@@ -70,23 +72,27 @@ in vec2 texcoord;
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec2 outShadowHistory;
 
-void main() {
+void resolveTranslucency(bool hasOverlay) {
     vec4 background = texture(colortex0, texcoord);
     vec3 bgColor   = background.rgb;
     vec4 transData = texture(colortex7, texcoord);
 
     outShadowHistory = vec2(0.0);
     // No translucent geometry at this pixel -> pass straight through
-    if (transData.a < 0.5 && background.a <= 1.0) {
+    if (transData.a <= 0.0 && background.a <= 1.0) {
         outColor = background;
         return;
     }
 
     float frontDepth = texture(depthtex0, texcoord).r;
     float backDepth  = texture(depthtex1, texcoord).r;
+    // Some particle pipelines also write depth. Recover the translucent
+    // surface from its own clip W before projecting or computing absorption.
+    if (hasOverlay && transData.a > 0.0 && !isHandDepth(frontDepth))
+        frontDepth = viewToScreen(vec3(0.0, 0.0, -transData.a), gbufferProjection).z;
     // Save only the visible receiver. The sky, hand and near field do not
     // need history. Restore the player mask before fog and TAA.
-    if (transData.a < 0.5 || isHandDepth(frontDepth) || frontDepth >= backDepth - 1e-6) {
+    if (transData.a <= 0.0 || isHandDepth(frontDepth) || frontDepth >= backDepth - 1e-6) {
         if (background.a >= 2.0 && backDepth < 1.0 && !isHandDepth(frontDepth)) {
             float viewZ = screenToView(vec3(texcoord, backDepth), gbufferProjectionInverse).z;
             outShadowHistory = vec2(background.a - 2.0, -viewZ);
@@ -189,12 +195,18 @@ void main() {
         vec3 wGeoN = flipN ? -worldGeoN  : worldGeoN;
         vec3 vGeoN = flipN ? -viewGeoN   : viewGeoN;
 
-        float waterThickness = (backDepth >= 0.9998)
-            ? 32.0
-            : max(length(backFeet - frontFeet), 0.02);
-        float verticalDepth = (backDepth >= 0.9998)
-            ? 32.0
-            : max(frontFeet.y - backFeet.y, 0.0);
+        bool skyBehind = backDepth >= 0.9998;
+        bool side = abs(worldGeoN.y) < 0.5;
+        float waterThickness = max(length(backFeet - frontFeet), 0.02);
+        float verticalDepth = max(frontFeet.y - backFeet.y, 0.0);
+        // Limit both sides of the sky/terrain silhouette by the same volume.
+        // Keep measured lake/ocean floor depths for downward-facing rays.
+        if (!fromBelow && (side || skyBehind)) {
+            vec3 frontV = feetToVoxelPos(frontFeet, cameraPosition);
+            float column = waterColumnLength(voxelAlbedoTex, frontV, -worldV, wGeoN);
+            waterThickness = skyBehind ? column : min(waterThickness, column);
+            verticalDepth = skyBehind ? column : min(verticalDepth, column);
+        }
 
         // Screen-space underwater refraction (guarded against shoreline/hand/sky/non-water bleed)
         vec2 refractUV = texcoord;
@@ -214,10 +226,11 @@ void main() {
             vec4 candTrans = texture(colortex7, candidateUV);
             int candMatId = int(floor(candTrans.b * 255.0 + 0.5));
             if (candBackDepth > frontDepth + 0.0001 && candBackDepth < 0.9998 && !isHandDepth(candBackDepth)
-                && candTrans.a > 0.5 && candMatId == MAT_WATER) {
+                && candTrans.a > 0.0 && candMatId == MAT_WATER) {
                 refractUV = candidateUV;
                 vec3 refrBackView = screenToView(vec3(refractUV - jitterUV, candBackDepth), gbufferProjectionInverse);
-                waterThickness = max(length(refrBackView - frontView), 0.02);
+                float refractedDepth = max(length(refrBackView - frontView), 0.02);
+                waterThickness = side || skyBehind ? min(waterThickness, refractedDepth) : refractedDepth;
             }
         }
 #endif
@@ -493,4 +506,12 @@ void main() {
     vec3 finalCol = mix(baseBlend, refl, saturate(fresnel * (isPortal ? 0.16 : 0.72))) + specCol;
 
     outColor = vec4(max(finalCol, vec3(0.0)), playerVis);
+}
+
+void main() {
+    vec4 overlay = texelFetch(colortex13, ivec2(gl_FragCoord.xy), 0);
+    resolveTranslucency(any(greaterThan(overlay, vec4(0.0))));
+    // Preserve the player/shadow rejection mask in scene alpha. Lightning
+    // contributes even if it is the only effect and coverage is zero.
+    outColor.rgb = outColor.rgb * (1.0 - saturate(overlay.a)) + overlay.rgb;
 }

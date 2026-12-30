@@ -14,6 +14,7 @@ const int colortex9Format  = RGBA16F;
 const int colortex10Format = RGBA16F;
 const int colortex11Format = RGBA16F;
 const int colortex12Format = RGBA16F;
+const int colortex13Format = RGBA16F;
 const int shadowcolor0Format = RGBA8;
 const int shadowcolor1Format = RGBA16F;
 */
@@ -22,6 +23,8 @@ const bool colortex8Clear = false;
 const bool colortex9Clear = false;
 const bool colortex10Clear = false;
 const bool colortex12Clear = false;
+const bool colortex13Clear = true;
+const vec4 colortex13ClearColor = vec4(0.0, 0.0, 0.0, 0.0);
 
 #define DIMENSION_NETHER
 #include "/program/composite_fsh.glsl"

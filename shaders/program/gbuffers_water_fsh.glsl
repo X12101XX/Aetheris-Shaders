@@ -24,7 +24,7 @@ flat in float vMatId;
 
 layout(location = 0) out vec4 outTransAlbedo;   // colortex5: linear tint RGB + real opacity A
 layout(location = 1) out vec4 outTransNormals;  // colortex6: encoded view wave normal + geo normal
-layout(location = 2) out vec4 outTransData;     // colortex7: blocklight, skylight, matId/255, mask=1.0
+layout(location = 2) out vec4 outTransData;     // colortex7: blocklight, skylight, matId/255, positive clip W
 
 void main() {
     float footprint = max(length(dFdx(feetPosOut)), length(dFdy(feetPosOut)));
@@ -58,5 +58,5 @@ void main() {
 
     outTransAlbedo  = vec4(linearTint, opacity);
     outTransNormals = vec4(encodeNormal(viewSurfN), encodeNormal(viewGeoN));
-    outTransData    = vec4(lmcoord.x, lmcoord.y, float(matId) / 255.0, 1.0);
+    outTransData    = vec4(lmcoord.x, lmcoord.y, float(matId) / 255.0, 1.0 / gl_FragCoord.w);
 }

@@ -1,5 +1,5 @@
 #version 330 compatibility
-/* RENDERTARGETS: 0 */
+/* RENDERTARGETS: 13 */
 // ==============================================================================
 // Aetheris Shaders — Weather (Atmospheric Rain Streaks & Soft Snowflakes) FSH
 // ==============================================================================

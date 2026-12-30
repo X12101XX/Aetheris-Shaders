@@ -1,4 +1,4 @@
 #version 430 compatibility
-/* RENDERTARGETS: 0 */
+/* RENDERTARGETS: 13 */
 #define DIMENSION_OVERWORLD
 #include "/program/gbuffers_textured_fsh.glsl"

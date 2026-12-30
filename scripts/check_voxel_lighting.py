@@ -66,7 +66,7 @@ class Grid:
 
     def evaluate(self, code, n=1):
         header = "#version 430 core\n#define VOXEL_USE_MACRO_SSBO\n"
-        shader = self.ctx.compute_shader(header + source("lib/lighting/voxel.glsl") + """
+        shader = self.ctx.compute_shader(header + source("lib/water/thickness.glsl") + """
 layout(local_size_x = 1) in;
 layout(std430, binding = 2) buffer Output { vec4 results[]; };
 uniform sampler3D alb, emit, cache;
@@ -151,8 +151,23 @@ def check_sun_faces(grid):
     print("PASS one-block roof and wall, diffuse and specular, five frames")
 
 
+def check_water_columns(grid):
+    for x in range(64, 68):
+        grid.block((x, 64, 64), 0.18)
+    data = grid.evaluate("""
+    vec3 front = vec3(64.0 + float(i), 64.5, 64.5);
+    float thickness = waterColumnLength(alb, front, vec3(1,0,0), vec3(-1,0,0));
+    results[i] = vec4(thickness);
+""", 4)
+    assert [t[0] for t in data] == [4, 3, 2, 1], data
+    for x in range(64, 68):
+        grid.block((x, 64, 64), 0)
+    print("PASS finite water columns against the sky")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     scene = Grid(context)
     check_outer_lights(scene)
     check_sun_faces(scene)
+    check_water_columns(scene)

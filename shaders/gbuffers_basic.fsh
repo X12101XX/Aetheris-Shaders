@@ -1,5 +1,5 @@
 #version 330 compatibility
-/* RENDERTARGETS: 0 */
+/* RENDERTARGETS: 13 */
 // ==============================================================================
 // Aetheris Shaders — Basic Untextured Geometry & Electric HDR Lightning Bolt FSH
 // Vanilla RenderType.lightning() renders untextured translucent bluish-white quads
