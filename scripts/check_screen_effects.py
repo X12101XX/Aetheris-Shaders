@@ -19,10 +19,12 @@ void main() {
 
 
 class Screen:
-    def __init__(self, ctx, path, overrides=None, size=(1, 1)):
+    def __init__(self, ctx, path, overrides=None, size=(1, 1), main=None):
         self.ctx = ctx
         raw = preprocess(str(ROOT / path)).replace("compatibility", "core")
         frag = apply_overrides(raw, overrides or {})
+        if main is not None:
+            frag = frag[:frag.rindex("void main()")] + "void main() {" + main + "}"
         self.program = ctx.program(vertex_shader=VERTEX, fragment_shader=frag)
         self.output = ctx.simple_framebuffer(size, dtype="f4")
         self.vao = ctx.vertex_array(self.program, [])
@@ -252,6 +254,43 @@ void main() {
     print("PASS TAA HDR envelope and first-frame colour/visibility reset")
 
 
+def check_atmosphere(ctx):
+    # Use identical paths to the far plane. The sky must receive the same
+    # shafts, with no second application of the terrain fog colour.
+    scene = Screen(ctx, "composite1.fsh", main="""
+        AtmosphereParams atm = computeAtmosphereParams(normalize(vec3(0, 0.2, -1)),
+                normalize(vec3(0, -0.2, 1)), 0.0, 0.0);
+        vec3 terrain = vec3(1), sky = vec3(1), a, b;
+        vec3 dir = vec3(0, 0, -1);
+        applyUnifiedVolumetricFog(terrain, a, dir, far, false, vec3(0), atm, 0.4);
+        applyUnifiedVolumetricFog(sky, b, dir, far, true, vec3(0), atm, 0.4);
+        outColor = vec4(a.r, b.r, terrain.r, sky.r);
+    """)
+    scene.fill("shadowtex0", 1)
+    for name in ("shadowProjection", "shadowModelView"):
+        scene.program[name].value = tuple(float(i % 5 == 0) for i in range(16))
+    scene.program["eyeBrightnessSmooth"].value = (240, 240)
+    for y in (64, 183):
+        scene.program["cameraPosition"].value = (0, y, 0)
+        a, b, terrain, sky = unpack("4f", scene.draw())
+        assert a > 0 and isclose(a, b, rel_tol=1e-5), (a,b)
+        assert terrain < 0.01 and sky == 1, (terrain, sky)
+
+    width, height = 64, 64
+    plume = Screen(ctx, "composite1.fsh", size=(width, height), main="""
+        float heat = sampleRisingHeat(texcoord, 1.0, true, 1.0 / viewHeight);
+        outColor = vec4(heat);
+    """)
+    plume.fill("depthtex0", 0.95)
+    ids = array("f", (v for y in range(height) for _ in range(width)
+                      for v in (0, 0, 18/255 if 4 <= y <= 5 else 0, 1)))
+    plume.textures["colortex2"].write(ids)
+    heat = array("f", plume.draw())[::4]
+    rows = [max(heat[y*width:(y+1)*width]) for y in range(height)]
+    assert max(rows[:4] + rows[54:]) == 0 and min(rows[4:52]) > 0, rows
+    print("PASS equal sky/terrain shafts at Y=64 and Y=183, continuous two-pixel heat plume")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     check_overlay(context)
@@ -260,3 +299,4 @@ if __name__ == "__main__":
     check_end(context)
     check_hand_mask(context)
     check_taa(context)
+    check_atmosphere(context)

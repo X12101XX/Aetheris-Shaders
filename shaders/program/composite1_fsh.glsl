@@ -61,6 +61,43 @@ layout(location = 0) out vec4 outColor;
 // ------------------------------------------------------------------------------
 // World-Space Convective Thermal Heat-Shimmer Refraction (Fire, Soul Fire & Lava)
 // ------------------------------------------------------------------------------
+#ifdef HEAT_DISTORTION
+float sampleRisingHeat(vec2 uv, float centerDepth, bool isSky, float pixelY) {
+    // Always include the source. Stratify the plume continuously over its
+    // height so even a sub-stratum torch contributes between screen rows.
+#ifdef TAA_ENABLED
+    float jitter = ignTemporal(gl_FragCoord.xy, frameCounter);
+#else
+    float jitter = ign(gl_FragCoord.xy);
+#endif
+    float heat = 0.0;
+    const int strata = 8;
+    for (int i = 0; i <= strata; i++) {
+        float h = (i == 0) ? 0.0 : (float(i - 1) + jitter) / float(strata);
+        vec2 tapUV = uv - vec2(0.0, h * 48.0 * pixelY);
+        if (tapUV.y < 0.0) break;
+        int tapMat = materialAt(colortex2, tapUV);
+        float srcHeat = 0.0;
+        if (tapMat == MAT_FIRE || tapMat == MAT_SOUL_FIRE) {
+            srcHeat = 1.0;
+        } else if (tapMat == MAT_LAVA) {
+            srcHeat = 0.62;
+        } else if (tapMat == MAT_EMISSIVE_WARM) {
+            float em = textureLod(colortex3, tapUV, 0.0).a;
+            srcHeat = smoothstep(0.55, 0.92, em) * 0.68;
+        }
+        if (srcHeat <= 0.01) continue;
+        float td = textureLod(depthtex0, tapUV, 0.0).r;
+        if (td >= 0.9998 || (!isSky && td > centerDepth + 0.004)) continue;
+        float tapDist = length(screenToView(vec3(tapUV, td), gbufferProjectionInverse));
+        float nearMask = 1.0 - smoothstep(12.0, 34.0, tapDist);
+        float plume = (0.85 + 0.15 * smoothstep(0.0, 0.30, h)) * (1.0 - smoothstep(0.42, 1.0, h));
+        heat = max(heat, srcHeat * plume * nearMask);
+    }
+    return heat;
+}
+#endif
+
 vec3 sampleHeatDistortedScene(vec2 uv, float centerDepth, bool isSky, bool isHand, out float playerVis) {
     vec4 scene = texture(colortex0, uv);
     playerVis = scene.a;
@@ -76,33 +113,7 @@ vec3 sampleHeatDistortedScene(vec2 uv, float centerDepth, bool isSky, bool isHan
     vec2 texel = 1.0 / res;
     float resScale = clamp(res.y / 1080.0, 0.65, 2.25);
 
-    float heat = 0.0;
-    const float tapPy[3] = float[3](0.0, 18.0, 42.0);
-    const float tapW[3]  = float[3](0.85, 1.0, 0.60);
-    for (int i = 0; i < 3; i++) {
-        vec2 tapUV = clamp(uv - vec2(0.0, tapPy[i] * resScale * texel.y), vec2(0.002), vec2(0.998));
-        float td = texture(depthtex0, tapUV).r;
-        if (td >= 0.9998) continue;
-        if (!isSky && td > centerDepth + 0.004) continue;
-
-        int tapMat = materialAt(colortex2, tapUV);
-        float srcHeat = 0.0;
-        if (tapMat == MAT_FIRE || tapMat == MAT_SOUL_FIRE) {
-            srcHeat = 1.0;
-        } else if (tapMat == MAT_LAVA) {
-            srcHeat = 0.62;
-        } else if (tapMat == MAT_EMISSIVE_WARM) {
-            float em = texture(colortex3, tapUV).a;
-            srcHeat = smoothstep(0.55, 0.92, em) * 0.68;
-        }
-        if (srcHeat > 0.01) {
-            vec3 tapView = screenToView(vec3(tapUV, td), gbufferProjectionInverse);
-            float tapDist = length(tapView);
-            float nearMask = 1.0 - smoothstep(12.0, 34.0, tapDist);
-            heat = max(heat, srcHeat * tapW[i] * nearMask);
-        }
-    }
-
+    float heat = sampleRisingHeat(uv, centerDepth, isSky, resScale * texel.y);
     if (heat <= 0.01) return baseCol;
 
     vec2 waveCoord = uv * vec2(res.x / max(res.y, 1.0), 1.0) * 18.0;
@@ -232,7 +243,10 @@ void applyUnifiedVolumetricFog(
 #ifndef VOLUMETRIC_FOG
     return;
 #else
-    if (FOG_DENSITY <= 0.001 || isEyeInWater != 0 || isSky) return;
+    if (FOG_DENSITY <= 0.001 || isEyeInWater != 0) return;
+#ifndef VOLUMETRIC_LIGHT
+    if (isSky) return;
+#endif
 
     float eyeSky = float(eyeBrightnessSmooth.y) / 240.0;
     float outdoorFactor = smoothstep(0.05, 0.45, eyeSky);
@@ -291,6 +305,9 @@ void applyUnifiedVolumetricFog(
         float s1 = mix(f1, f1 * f1, 0.52);
         float t0 = marchDist * s0;
         float t1 = marchDist * s1;
+#ifdef VOLUMETRIC_LIGHT
+        if (isSky && t0 >= vlLimit) break;
+#endif
         float dt = t1 - t0;
         if (dt <= 1e-4) continue;
         float t = mix(t0, t1, dither);
@@ -313,7 +330,7 @@ void applyUnifiedVolumetricFog(
             float wisp = n1;
             if (t < 105.0) {
                 float n2 = smoothTexNoise3D(noisetex, mp * 2.15 - vec3(frameTimeCounter * 0.08, 0.0, frameTimeCounter * 0.11), noiseRes);
-                wisp = mix(n1, n2, 0.35 * smoothstep(105.0, 45.0, t));
+                wisp = mix(n1, n2, 0.35 * (1.0 - smoothstep(45.0, 105.0, t)));
             }
             mistDensity = smoothstep(0.42, 0.86, wisp) * valleyBand * 0.0074 * mistBoost;
         }
@@ -325,7 +342,7 @@ void applyUnifiedVolumetricFog(
         vec3 rawSunVis = vec3(0.0);
         bool sampleShadow = (outdoorFactor > 0.04);
 #ifdef VOLUMETRIC_LIGHT
-        if (t <= vlLimit && vlNearRamp > 0.001 && eyeSky > 0.005) {
+        if (t0 < vlLimit && vlNearRamp > 0.001 && eyeSky > 0.005) {
             sampleShadow = true;
         }
 #endif
@@ -338,7 +355,7 @@ void applyUnifiedVolumetricFog(
 
         // 4. Physically-coupled integrated crepuscular light shafts (zero extra shadow taps!)
 #ifdef VOLUMETRIC_LIGHT
-        if (t <= vlLimit && vlNearRamp > 0.001) {
+        if (t0 < vlLimit && vlNearRamp > 0.001) {
             float vlDt = max(min(t1, vlLimit) - t0, 0.0);
             float vlHeight    = exp(-max(wPos.y - 66.0, 0.0) * 0.014);
             float vlDistAtten = exp(-t * 0.0105);
@@ -349,6 +366,13 @@ void applyUnifiedVolumetricFog(
 #endif
 
         if (stepDensity <= 1e-5) continue;
+
+        // The sky already includes atmospheric colour. Keep exactly the same
+        // extinction along its shafts without applying terrain fog twice.
+        if (isSky) {
+            transmittance *= exp(-stepDensity * dt);
+            continue;
+        }
 
         // 5. High-contrast warm sunlit Mie vs cool Rayleigh shadowed fog radiance
         vec3 altFogTint = mix(
@@ -376,6 +400,8 @@ void applyUnifiedVolumetricFog(
         transmittance *= stepTrans;
     }
 
+    if (isSky) return;
+
     // Beyond marchDist (ultra-far terrain near chunk render distance), exact analytical height-fog integral
     if (maxDist > marchDist) {
         float remDist = maxDist - marchDist;
@@ -397,13 +423,11 @@ void applyUnifiedVolumetricFog(
 }
 
 // ------------------------------------------------------------------------------
-// Standalone Raymarched Volumetric Light Shafts (Sky Rays, Underwater Sunbeams,
-// and Terrain Godrays when VOLUMETRIC_FOG is toggled OFF or FOG_DENSITY == 0)
+// Standalone shafts for underwater views or disabled atmospheric fog.
 // ------------------------------------------------------------------------------
 vec3 computeVolumetricLight(
     vec3 rayDirWorld,
     float maxDist,
-    bool isSky,
     AtmosphereParams atm,
     float dither
 ) {
@@ -473,14 +497,9 @@ vec3 computeVolumetricLight(
         moodBoost = 1.75;
     }
     float caveGate = mix(0.08, 1.0, outdoorFactor);
-    // Keep empty blue sky saturated & clean while forest/mountain godrays blaze crisply
-    float skyAtten = (isSky && !underwater) ? 0.25 : 1.0;
-#ifdef VOLUMETRIC_FOG
-    float vlScale = underwater ? 0.185 : 0.138;
-#else
-    float vlScale = 0.185;
-#endif
-    return scatterAccum * vlColor * phase * moodBoost * VL_STRENGTH * vlScale * caveGate * skyAtten * nearRamp * (marchLimit / 90.0);
+    float gainPerBlock = underwater ? 0.185 / 90.0 : 0.00145;
+    return scatterAccum * vlColor * phase * moodBoost * VL_STRENGTH
+         * gainPerBlock * caveGate * nearRamp * marchLimit;
 #endif
 #endif
 }
@@ -663,21 +682,25 @@ void main() {
             float snowDist = isSky ? far : dist;
             float snowFog = 1.0 - exp(-snowDist * 0.65);
             color = mix(color, vec3(0.68, 0.80, 0.94), snowFog);
-        } else if (!isSky) {
-            // Exact y=0 horizon sky match ensures distant terrain dissolves seamlessly into sky!
-            vec3 horizonDir = safeNormalize(vec3(worldDir.x, 0.0, worldDir.z));
-            vec3 horizonFogCol = computeSkyColor(horizonDir, atm, frameTimeCounter, moonPhase, false);
-
+        } else {
+            vec3 horizonFogCol = vec3(0.0);
+            if (!isSky) {
+                // Dissolve distant terrain into the exact y=0 horizon.
+                vec3 horizonDir = safeNormalize(vec3(worldDir.x, 0.0, worldDir.z));
+                horizonFogCol = computeSkyColor(horizonDir, atm, frameTimeCounter, moonPhase, false);
 #ifdef DIMENSION_NETHER
-            vec3 exactSkyCol = computeSkyColor(worldDir, atm, frameTimeCounter, moonPhase, false);
-            applyNetherVolumetricAtmosphere(color, worldDir, dist, horizonFogCol, exactSkyCol, atm, dither);
-#else
-            if (FOG_DENSITY > 0.001) {
+                vec3 exactSkyCol = computeSkyColor(worldDir, atm, frameTimeCounter, moonPhase, false);
+                applyNetherVolumetricAtmosphere(color, worldDir, dist, horizonFogCol, exactSkyCol, atm, dither);
+#endif
+            }
+#ifndef DIMENSION_NETHER
 #ifdef VOLUMETRIC_FOG
-                // Unified 3D Raymarched Volumetric Fog + Integrated Crepuscular Godrays
+            if (FOG_DENSITY > 0.001) {
                 applyUnifiedVolumetricFog(color, fogGodrays, worldDir, dist, isSky, horizonFogCol, atm, dither);
                 integratedVL = true;
+            }
 #else
+            if (!isSky && FOG_DENSITY > 0.001) {
                 // Exact Closed-Form Analytical Height Fog fallback when VOLUMETRIC_FOG is toggled OFF
                 float baseDensity = mix(0.0017, 0.0068, atm.rainFactor) * FOG_DENSITY;
                 baseDensity *= mix(1.0, 1.48, atm.sunsetFactor);
@@ -698,8 +721,8 @@ void main() {
                 float borderFog = smoothstep(far * 0.64, far * 0.95, dist);
                 float totalFog  = saturate(max(expFog, borderFog));
                 color = mix(color, mix(scatterCol, fogBaseCol, borderFog), totalFog);
-#endif
             }
+#endif
 #endif
         }
     }
@@ -729,7 +752,7 @@ void main() {
         if (integratedVL) {
             color += fogGodrays;
         } else {
-            color += computeVolumetricLight(worldDir, dist, isSky, atm, dither);
+            color += computeVolumetricLight(worldDir, dist, atm, dither);
         }
     }
 #endif
