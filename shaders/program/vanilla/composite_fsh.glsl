@@ -7,7 +7,7 @@ uniform sampler2D colortex5;
 uniform sampler2D colortex7;
 uniform sampler2D colortex13;
 uniform sampler2D colortex2;
-uniform sampler2D depthtex0;
+uniform mat4 gbufferProjection;
 uniform sampler2D depthtex1;
 
 in vec2 texcoord;
@@ -18,14 +18,14 @@ void resolveTranslucency() {
     vec3 bg = texture(colortex0, texcoord).rgb;
     vec4 transData = texture(colortex7, texcoord);
 
-    if (transData.a < 0.5) {
+    if (transData.a <= 0.0) {
         outColor = vec4(bg, 1.0);
         return;
     }
 
-    float frontDepth = texture(depthtex0, texcoord).r;
+    float frontDepth = viewToScreen(vec3(0.0, 0.0, -transData.a), gbufferProjection).z;
     float backDepth  = texture(depthtex1, texcoord).r;
-    if (isHandPixel(colortex2, texcoord) || frontDepth >= backDepth - 1e-6) {
+    if (materialAt(colortex2, texcoord) == MAT_HAND || frontDepth >= backDepth - 1e-6) {
         outColor = vec4(bg, 1.0);
         return;
     }

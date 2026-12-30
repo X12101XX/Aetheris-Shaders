@@ -84,12 +84,13 @@ void resolveTranslucency(bool hasOverlay) {
         return;
     }
 
-    bool isHand = isHandPixel(colortex2, texcoord);
+    int frontMaterial = materialAt(colortex2, texcoord);
+    bool isHand = frontMaterial == MAT_HAND;
     float frontDepth = texture(depthtex0, texcoord).r;
     float backDepth  = texture(depthtex1, texcoord).r;
-    // Some particle pipelines also write depth. Recover the translucent
+    // Particles and translucent hands can write depth. Recover the scene
     // surface from its own clip W before projecting or computing absorption.
-    if (hasOverlay && transData.a > 0.0 && !isHand)
+    if ((hasOverlay || frontMaterial == MAT_HAND_TRANSLUCENT) && transData.a > 0.0 && !isHand)
         frontDepth = viewToScreen(vec3(0.0, 0.0, -transData.a), gbufferProjection).z;
     // Save only the visible receiver. The sky, hand and near field do not
     // need history. Restore the player mask before fog and TAA.
@@ -220,13 +221,13 @@ void resolveTranslucency(bool hasOverlay) {
         vec2 candidateUV = clamp(texcoord + waveDelta * refractScale * 3.2, vec2(0.002), vec2(0.998));
         float candBackDepth = texture(depthtex1, candidateUV).r;
         if (fromBelow) {
-            if (candBackDepth > frontDepth + 0.0001 && !isHandPixel(colortex2, candidateUV)) {
+            if (candBackDepth > frontDepth + 0.0001 && materialAt(colortex2, candidateUV) != MAT_HAND) {
                 refractUV = candidateUV;
             }
         } else {
             vec4 candTrans = texture(colortex7, candidateUV);
             int candMatId = int(floor(candTrans.b * 255.0 + 0.5));
-            if (candBackDepth > frontDepth + 0.0001 && candBackDepth < 0.9998 && !isHandPixel(colortex2, candidateUV)
+            if (candBackDepth > frontDepth + 0.0001 && candBackDepth < 0.9998 && materialAt(colortex2, candidateUV) != MAT_HAND
                 && candTrans.a > 0.0 && candMatId == MAT_WATER) {
                 refractUV = candidateUV;
                 vec3 refrBackView = screenToView(vec3(refractUV - jitterUV, candBackDepth), gbufferProjectionInverse);
@@ -427,7 +428,7 @@ void resolveTranslucency(bool hasOverlay) {
 
         vec2 pRefract = clamp(texcoord + flow * 0.009, vec2(0.002), vec2(0.998));
         float pBackD = texture(depthtex1, pRefract).r;
-        if (pBackD > frontDepth + 0.0001 && !isHandPixel(colortex2, pRefract)) {
+        if (pBackD > frontDepth + 0.0001 && materialAt(colortex2, pRefract) != MAT_HAND) {
             transmitted = texture(colortex0, pRefract).rgb * vec3(0.72, 0.42, 0.95);
         }
 

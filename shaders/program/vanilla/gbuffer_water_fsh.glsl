@@ -24,5 +24,5 @@ void main() {
 
     outTransAlbedo  = vec4(tint, opacity);
     outTransNormals = vec4(encodeNormal(n), encodeNormal(n));
-    outTransData    = vec4(lmcoord.x, lmcoord.y, vIsWater, 1.0);
+    outTransData    = vec4(lmcoord.x, lmcoord.y, vIsWater, 1.0 / gl_FragCoord.w);
 }

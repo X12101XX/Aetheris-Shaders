@@ -73,11 +73,8 @@ void main() {
     }
 
 #ifdef WATER_WAVES
-    if (matId == MAT_WATER && gl_Normal.y > 0.5) {
-        vec2 p = mod(cameraPosition.xz, WATER_PERIOD) + feetPos.xz;
-        float fade = swellWeight(length(feetPos));
-        float swell = fade > 0.0 ? waterSwell(p, frameTimeCounter).x * fade : 0.0;
-        feetPos.y += (swell - 0.045) * WATER_WAVE_HEIGHT;
+    if (matId == MAT_WATER) {
+        feetPos.y += waterVertexOffset(feetPos, cameraPosition, frameTimeCounter, WATER_WAVE_HEIGHT);
         viewPos = gbufferModelView * vec4(feetPos, 1.0);
     }
 #endif

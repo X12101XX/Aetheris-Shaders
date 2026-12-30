@@ -81,6 +81,12 @@ def check_overlay(ctx):
             base = unpack("4f", scene.draw())
             if mat == 2:
                 assert base[0] > 0.35, ("one-block waterfall became opaque", base)
+            # Held glass writes a much nearer depth but is composited after fog.
+            scene.fill("colortex2", 0, 0, 25/255, 1)
+            scene.fill("depthtex0", 0.5)
+            held = unpack("4f", scene.draw())
+            assert all(isclose(v, e, abs_tol=1e-4) for v, e in zip(held, base)), (mat, held, base)
+            scene.fill("colortex2", 0)
             for overlay in ((0.04, 0.12, 0.2, 0.4), (1.2, 2.4, 5.2, 0)):
                 scene.fill("colortex13", *overlay)
                 # Simulate a depth-writing foreground particle at z=1.
@@ -291,6 +297,51 @@ def check_atmosphere(ctx):
     print("PASS equal sky/terrain shafts at Y=64 and Y=183, continuous two-pixel heat plume")
 
 
+def check_water(ctx):
+    # Exercise a full column of water heights and many phases at maximum swell.
+    lib = preprocess(str(ROOT / "lib/water/waves.glsl"))
+    frag = "#version 430 core\n" + lib + """
+        out vec4 color;
+        void main() {
+            float level = floor(gl_FragCoord.y) / 256.0;
+            vec3 feet = vec3(-0.3, level - 1.75, 0.8);
+            vec3 camera = vec3(780.2, 65.75, -600.4);
+            float t = gl_FragCoord.x;
+            float y = waterVertexOffset(feet, camera, t, 1.8);
+            color = vec4(level + y, y, 0, 1);
+        }
+    """
+    program = ctx.program(vertex_shader=VERTEX, fragment_shader=frag)
+    target = ctx.simple_framebuffer((64, 257), dtype="f4")
+    target.use()
+    ctx.vertex_array(program, []).render(vertices=3)
+    data = array("f", target.read(components=4, dtype="f4"))
+    assert min(data[::4]) >= 0 and max(data[::4]) <= 1
+    assert all(y == 0 for y in data[1:4*64:4] + data[-4*64+1::4])
+    surface = data[4*64*225+1:4*64*226:4]
+    assert max(surface) - min(surface) > 0.04
+
+    for world in ("", "world-1/", "world1/"):
+        scene = Screen(ctx, world + "composite1.fsh", PROFILES["ALL_OFF"])
+        scene.program["isEyeInWater"].value = 1
+        scene.fill("colortex0", 0.95, 0.6, 0.5, 1)
+        for opaque, surface in ((2, 0), (48, 0), (48, 6)):
+            scene.fill("depthtex1", 1 - 0.05/opaque)
+            scene.fill("colortex7", 0, 0, 0, surface)
+            scene.fill("colortex2", 0)
+            scene.fill("depthtex0", 1 - 0.05/(surface or opaque))
+            fogged = unpack("4f", scene.draw())
+            assert fogged[0] < 0.9, (world, fogged)
+            scene.fill("depthtex0", 0.5)
+            scene.fill("colortex2", 0, 0, 25/255, 1)
+            for alpha in (0.2, 0.8):
+                scene.fill("colortex14", alpha, 0, 0, alpha)
+                pixel = unpack("4f", scene.draw())
+                expected = (alpha + fogged[0]*(1-alpha), fogged[1]*(1-alpha), fogged[2]*(1-alpha))
+                assert all(isclose(v, e, abs_tol=1e-5) for v, e in zip(pixel, expected)), (world, pixel, expected)
+    print("PASS shallow water bounds and underwater held glass at three scene depths")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     check_overlay(context)
@@ -300,3 +351,4 @@ if __name__ == "__main__":
     check_hand_mask(context)
     check_taa(context)
     check_atmosphere(context)
+    check_water(context)

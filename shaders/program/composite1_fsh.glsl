@@ -9,6 +9,7 @@
 #include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
 #include "/lib/util/space.glsl"
+#include "/lib/util/hand.glsl"
 #include "/lib/atmosphere/sky.glsl"
 #ifndef DIMENSION_NETHER
 #include "/lib/atmosphere/clouds.glsl"
@@ -640,9 +641,12 @@ void applyNetherVolumetricAtmosphere(
 #endif // DIMENSION_NETHER
 
 void main() {
-    float depth = texture(depthtex0, texcoord).r;
-    bool isSky  = depth >= 0.9999;
-    bool isHand = isHandPixel(colortex2, texcoord);
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    int material = materialAt(colortex2, pixel);
+    bool isHand = material == MAT_HAND;
+    bool translucentHand = material == MAT_HAND_TRANSLUCENT;
+    float depth = translucentHand ? depthBehindHand(pixel) : texelFetch(depthtex0, pixel, 0).r;
+    bool isSky = depth >= 0.9999;
 
     vec3 viewPos  = screenToView(vec3(texcoord, isSky ? 1.0 : depth), gbufferProjectionInverse);
     vec3 feetPos  = viewToFeet(viewPos, gbufferModelViewInverse);
@@ -767,5 +771,6 @@ void main() {
         color *= (1.0 - darkMask * 0.85);
     }
 
+    if (translucentHand) color = compositeHeldItem(color, pixel);
     outColor = vec4(max(color, vec3(0.0)), playerVis);
 }

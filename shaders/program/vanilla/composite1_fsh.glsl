@@ -1,6 +1,7 @@
 // Minimal vanilla-style distance fog, fluid immersion fog & potion effects for Nether & End.
 #include "/lib/util/math.glsl"
 #include "/lib/util/space.glsl"
+#include "/lib/util/hand.glsl"
 
 #ifndef VANILLA_FOG_DENSITY
 #define VANILLA_FOG_DENSITY 0.008
@@ -23,9 +24,12 @@ layout(location = 0) out vec4 outColor;
 
 void main() {
     vec3 col = texture(colortex0, texcoord).rgb;
-    float depth = texture(depthtex0, texcoord).r;
-    bool isSky  = depth >= 0.9999;
-    bool isHand = isHandPixel(colortex2, texcoord);
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    int material = materialAt(colortex2, pixel);
+    bool isHand = material == MAT_HAND;
+    bool translucentHand = material == MAT_HAND_TRANSLUCENT;
+    float depth = translucentHand ? depthBehindHand(pixel) : texelFetch(depthtex0, pixel, 0).r;
+    bool isSky = depth >= 0.9999;
 
     if (!isHand) {
         float dist = far;
@@ -59,5 +63,6 @@ void main() {
         }
     }
 
+    if (translucentHand) col = compositeHeldItem(col, pixel);
     outColor = vec4(max(col, vec3(0.0)), 1.0);
 }
