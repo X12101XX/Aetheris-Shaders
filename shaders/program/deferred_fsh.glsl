@@ -102,7 +102,7 @@ void main() {
 
     vec4 matLight = texture(colortex2, texcoord);
     int matId = int(floor(matLight.b * 255.0 + 0.5));
-    if (matId == MAT_FIRE || matId == MAT_SOUL_FIRE || matId == MAT_LAVA || matId == MAT_LIGHTNING || matId == MAT_HAND) {
+    if (matId == MAT_FIRE || matId == MAT_SOUL_FIRE || matId == MAT_LAVA || matId == MAT_LIGHTNING || matId == MAT_BEACON || matId == MAT_HAND) {
         outAOContact = vec4(1.0, 1.0, 0.0, 1.0);
         return;
     }

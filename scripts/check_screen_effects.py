@@ -88,6 +88,39 @@ def check_overlay(ctx):
     print("PASS foreground smoke and additive lightning over water, glass, portal and sky")
 
 
+def check_beacon(ctx):
+    frag = preprocess(str(ROOT / "gbuffers_beaconbeam.fsh")).replace("330 compatibility", "430 core")
+    vert = VERTEX.replace("void main() {", """
+uniform float opacity;
+out vec4 glcolor;
+void main() {
+    glcolor = vec4(0.2, 0.8, 1.0, opacity);
+""")
+    shader = ctx.program(vertex_shader=vert, fragment_shader=frag)
+    vao = ctx.vertex_array(shader, [])
+    target = ctx.framebuffer([ctx.texture((1, 1), 4, dtype="f4") for _ in range(5)])
+    target.use()
+    tex = ctx.texture((1, 1), 4, bytes([255]*4))
+    tex.use(0)
+    ctx.enable(moderngl.BLEND)
+    ctx.blend_func = (moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA,
+                      moderngl.ONE, moderngl.ONE_MINUS_SRC_ALPHA)
+    def draw(opacity):
+        target.clear()
+        shader["opacity"].value = opacity
+        vao.render(vertices=3)
+        return [unpack("4f", target.read(components=4, attachment=i, dtype="f4")) for i in range(5)]
+    core = draw(1)
+    sheath = draw(0.125)
+    ctx.disable(moderngl.BLEND)
+    assert core[0][2] > 1 and core[4] == (0,)*4 and round(core[2][2]*255) == 24
+    assert all(output[3] == 1 for output in core[:4])
+    assert all(output == (0,)*4 for output in sheath[:4])
+    assert sheath[4][2] > 0.3 and sheath[4][3] == 0.125
+    print("PASS unlit beacon core and independent translucent sheath")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     check_overlay(context)
+    check_beacon(context)

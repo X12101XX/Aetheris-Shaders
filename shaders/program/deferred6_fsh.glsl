@@ -129,6 +129,16 @@ void main() {
 
     float dither = ignTemporal(gl_FragCoord.xy, frameCounter);
 
+    int matId = int(floor(matLight.b * 255.0 + 0.5));
+    if (matId == MAT_BEACON) {
+        vec3 beam = textureLod(colortex0, texcoord, 0.0).rgb;
+        outHDRColor = vec4(beam * (1.0 - darknessFactor * 0.65), 1.0);
+        outUpdatedNormals = normData;
+        outUpdatedPBR = pbrRaw;
+        outAlbedoAO = vec4(beam, 1.0);
+        return;
+    }
+
     // --------------------------------------------------------------------------
     // 1. Sky Pixels: Full HDR Atmospheric Sky + Dual-Layer Clouds
     // --------------------------------------------------------------------------
@@ -160,7 +170,6 @@ void main() {
     // --------------------------------------------------------------------------
     vec3 albedoLinear = texture(colortex0, texcoord).rgb;
     float skyLight    = matLight.g;
-    int   matId       = int(floor(matLight.b * 255.0 + 0.5));
     if (matId == MAT_PLAYER) matId = MAT_ENTITY; // Keep normal entity lighting.
     bool  isHand      = (matId == MAT_HAND) || isHandDepth(depth);
 

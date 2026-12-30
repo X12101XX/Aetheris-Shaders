@@ -5,6 +5,7 @@
 uniform sampler2D colortex0;
 uniform sampler2D colortex5;
 uniform sampler2D colortex7;
+uniform sampler2D colortex13;
 uniform sampler2D depthtex0;
 uniform sampler2D depthtex1;
 
@@ -12,7 +13,7 @@ in vec2 texcoord;
 
 layout(location = 0) out vec4 outColor;
 
-void main() {
+void resolveTranslucency() {
     vec3 bg = texture(colortex0, texcoord).rgb;
     vec4 transData = texture(colortex7, texcoord);
 
@@ -37,4 +38,10 @@ void main() {
     float alpha = saturate(transAlbedo.a);
     vec3 col = mix(bg, litTint, alpha);
     outColor = vec4(max(col, vec3(0.0)), 1.0);
+}
+
+void main() {
+    resolveTranslucency();
+    vec4 overlay = texelFetch(colortex13, ivec2(gl_FragCoord.xy), 0);
+    outColor.rgb = outColor.rgb * (1.0 - saturate(overlay.a)) + overlay.rgb;
 }
