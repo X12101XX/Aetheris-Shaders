@@ -1,5 +1,6 @@
 """Optional offscreen regressions for the real post passes (ModernGL + EGL)."""
-from math import isclose
+from array import array
+from math import exp, isclose
 from pathlib import Path
 from struct import pack, unpack
 
@@ -120,7 +121,45 @@ void main() {
     print("PASS unlit beacon core and independent translucent sheath")
 
 
+def check_halation(ctx):
+    width = 201
+    raw = preprocess(str(ROOT / "program/composite5_fsh.glsl"))
+    frag = "#version 430 core\n" + raw[:raw.index("void main()")] + """
+void main() {
+    outFinalBloom = vec4(anamorphicBloom(texcoord, 1.0 / viewWidth,
+                                       texture(colortex7, texcoord)), 1);
+}
+"""
+    program = ctx.program(vertex_shader=VERTEX, fragment_shader=frag)
+    program["viewWidth"].value = width
+    # Single compact bright source, after the narrow prior bloom blur.
+    row = array("f", (exp(-0.5*((x-width//2)/4)**2) for x in range(width) for _ in range(4)))
+    source = ctx.texture((width, 1), 4, row, dtype="f4")
+    source.use(0)
+    target = ctx.simple_framebuffer((width, 1), dtype="f4")
+    target.use()
+    ctx.vertex_array(program, []).render(vertices=3)
+    values = array("f", target.read(components=4, dtype="f4"))[::4]
+    assert max(abs(l-r) for l,r in zip(values, reversed(values))) < 1e-5
+    assert all(a >= b - 1e-5 for a,b in zip(values[100:], values[101:])), "detached halation peaks"
+    assert isclose(sum(values), sum(x*x for x in row[::4]), rel_tol=0.001)
+
+    # A straight, constant-width beam must have the same halo on every row.
+    scene = Screen(ctx, "composite5.fsh", size=(256, 128))
+    tex = scene.textures["colortex7"]
+    band = array("f", (exp(-0.5*(max(abs(x-128)-5, 0)/2.6)**2)
+                       for x in range(256) for _ in range(4)))
+    tex.write(band * 128)
+    tex.build_mipmaps()
+    beam = array("f", scene.draw())[::4]
+    for x in range(129, 170):
+        column = beam[x::256]
+        assert min(column) > 0 and max(column) - min(column) < 1e-5, x
+    print("PASS monotone anamorphic bloom, energy conservation and stable wide beam halos")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     check_overlay(context)
     check_beacon(context)
+    check_halation(context)

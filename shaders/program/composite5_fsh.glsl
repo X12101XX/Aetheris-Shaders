@@ -6,6 +6,9 @@
 #include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
 
+#ifdef BLOOM_ENABLED
+const bool colortex7MipmapEnabled = true;
+#endif
 uniform sampler2D colortex7;
 uniform float viewWidth;
 uniform float viewHeight;
@@ -13,6 +16,41 @@ uniform float viewHeight;
 in vec2 texcoord;
 
 layout(location = 0) out vec4 outFinalBloom;
+
+#ifdef CINEMATIC_HALATION
+// The input already has a ~4 px Gaussian footprint at 1080p. Overlap
+// footprints across the entire streak and normalize the truncated kernel.
+vec3 anamorphicBloom(vec2 uv, float pixelScale, vec4 center) {
+    vec3 streak = center.rgb * saturate(center.a);
+    float sum = 1.0;
+    for (int i = 1; i <= 15; ++i) {
+        float x = float(i) * 4.0;
+        float weight = exp(-0.5 * sq(x / 20.0));
+        vec2 dx = vec2(x * pixelScale, 0.0);
+        vec4 l = max(textureLod(colortex7, clamp(uv - dx, vec2(0.0), vec2(1.0)), 0.0), vec4(0.0));
+        vec4 r = max(textureLod(colortex7, clamp(uv + dx, vec2(0.0), vec2(1.0)), 0.0), vec4(0.0));
+        streak += (l.rgb * saturate(l.a) + r.rgb * saturate(r.a)) * weight;
+        sum += 2.0 * weight;
+    }
+    return streak / sum;
+}
+#endif
+
+// Filter adjacent mip texels with a normalized 1-2-1 kernel. Wide taps
+// cover the whole source footprint without pixel-dependent rotations.
+vec4 bloomLevel(vec2 uv, int requested) {
+    int level = min(requested, textureQueryLevels(colortex7) - 1);
+    vec2 stepUV = 1.0 / vec2(textureSize(colortex7, level));
+    vec4 sum = vec4(0.0);
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            vec2 tapUV = clamp(uv + vec2(x,y) * stepUV, vec2(0.0), vec2(1.0));
+            float weight = float((2 - abs(x)) * (2 - abs(y))) * (1.0 / 16.0);
+            sum += max(textureLod(colortex7, tapUV, float(level)), vec4(0.0)) * weight;
+        }
+    }
+    return sum;
+}
 
 void main() {
 #ifndef BLOOM_ENABLED
@@ -23,63 +61,25 @@ void main() {
     vec2 texel = 1.0 / res;
     float resScale = clamp(res.y / 1080.0, 0.65, 2.25);
 
-    vec4 tight = max(texture(colortex7, texcoord), vec4(0.0));
-
-    const int TAPS = 16;
-    float rot = ign(gl_FragCoord.xy) * TAU;
-    vec2 wideRadius = vec2(58.0 * resScale) * texel;
-
-    vec3 medBloom = vec3(0.0);
-    float medSum = 0.0;
-    vec3 wideBloom = vec3(0.0);
-    float wideSum = 0.0;
-#ifdef CINEMATIC_HALATION
-    vec3 halationAccum = vec3(0.0);
-    float halSum = 0.0;
-#endif
-
-    for (int i = 0; i < TAPS; i++) {
-        vec2 off = vogelDiskSample(i, TAPS, rot);
-        float r2 = dot(off, off);
-        vec2 uv = clamp(texcoord + off * wideRadius, vec2(0.001), vec2(0.999));
-        vec4 tap = max(texture(colortex7, uv), vec4(0.0));
-
-        float wMed  = exp(-r2 * 5.2);
-        float wWide = exp(-r2 * 1.45);
-        medBloom  += tap.rgb * wMed;
-        medSum    += wMed;
-        wideBloom += tap.rgb * wWide;
-        wideSum   += wWide;
+    vec4 tight = max(textureLod(colortex7, texcoord, 0.0), vec4(0.0));
+    float lod = log2(20.0 * resScale);
+    int level = int(floor(lod));
+    vec4 lo = bloomLevel(texcoord, level);
+    vec4 mid = bloomLevel(texcoord, level + 1);
+    vec4 hi = bloomLevel(texcoord, level + 2);
+    vec4 medBloom = mix(lo, mid, fract(lod));
+    vec4 wideBloom = mix(mid, hi, fract(lod));
+    vec3 combined = tight.rgb * 0.36 + medBloom.rgb * 0.38 + wideBloom.rgb * 0.26;
 
 #ifdef CINEMATIC_HALATION
-        float wHal = exp(-r2 * 2.4);
-        halationAccum += tap.rgb * min(tap.a, 1.0) * wHal;
-        halSum += wHal;
-#endif
-    }
-
-    medBloom  /= max(medSum, 1e-4);
-    wideBloom /= max(wideSum, 1e-4);
-
-    vec3 combined = tight.rgb * 0.36 + medBloom * 0.38 + wideBloom * 0.26;
-
-#ifdef CINEMATIC_HALATION
-    halationAccum /= max(halSum, 1e-4);
+    vec4 halo = mix(medBloom, wideBloom, 0.35);
+    vec3 halationAccum = halo.rgb * saturate(halo.a);
     float halEnergy = halationAccum.r + halationAccum.g + halationAccum.b;
     float warmth = smoothstep(0.22, 0.60, halationAccum.r / max(halEnergy, 1e-4));
     vec3 halTint = mix(vec3(0.96, 0.94, 1.12), vec3(1.40, 0.44, 0.14), warmth);
     combined += halationAccum * halTint * 0.22;
 
-    const float anaOffs[3] = float[3](18.0, 42.0, 76.0);
-    const float anaWts[3]  = float[3](0.54, 0.30, 0.16);
-    vec3 anamorphic = vec3(0.0);
-    for (int j = 0; j < 3; j++) {
-        vec2 dx = vec2(anaOffs[j] * resScale * texel.x, 0.0);
-        vec4 sL = max(texture(colortex7, clamp(texcoord - dx, vec2(0.001), vec2(0.999))), vec4(0.0));
-        vec4 sR = max(texture(colortex7, clamp(texcoord + dx, vec2(0.001), vec2(0.999))), vec4(0.0));
-        anamorphic += (sL.rgb * min(sL.a, 1.0) + sR.rgb * min(sR.a, 1.0)) * (0.5 * anaWts[j]);
-    }
-    combined += anamorphic * 0.15;
+    combined += anamorphicBloom(texcoord, resScale * texel.x, tight) * 0.15;
 #endif
 
     if (any(isnan(combined)) || any(isinf(combined))) {
