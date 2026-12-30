@@ -10,10 +10,9 @@
 vec3 computeWindOffset(vec3 worldPos, int blockId, bool isUpperVertex, float time, float rainStrength, float skylight) {
     vec3 offset = vec3(0.0);
 
-    // Periodically wrap world coordinates (period = 20*TAU) & time so float32 stays
-    // crisp and seam-free even millions of blocks away from world origin.
-    // All spatial frequencies below are exact multiples of 0.05 -> continuous wrap!
-    vec3 wp = mod(worldPos, 20.0 * TAU);
+    // One turn per 20*TAU blocks. Dot products below count whole turns on
+    // each axis, including the secondary harmonics, so the wrap is seamless.
+    vec3 wp = mod(worldPos, 20.0 * TAU) * 0.05;
     float ft = mod(time, 3600.0);
 #ifdef DIMENSION_NETHER
     // Gentle convective cavern thermal updraft sways Crimson/Warped roots, sprouts & vines despite skylight == 0
@@ -27,13 +26,13 @@ vec3 computeWindOffset(vec3 worldPos, int blockId, bool isUpperVertex, float tim
     if ((blockId == 10017 || blockId == 10018) && isUpperVertex) {
         bool isSoul = (blockId == 10018);
         float tempo = isSoul ? 0.90 : 1.0;
-        float ph = wp.x * 1.85 + wp.z * 1.65 + wp.y * 0.95;
+        float ph = dot(wp, vec3(37,19,33));
         float fTime = ft * tempo;
 
-        float flickX = sin(fTime * 6.8 + ph) * 0.055 + sin(fTime * 12.4 - ph * 1.7) * 0.028;
-        float flickZ = cos(fTime * 6.1 + ph * 1.3) * 0.050 + sin(fTime * 11.1 + ph * 0.9) * 0.024;
+        float flickX = sin(fTime * 6.8 + ph) * 0.055 + sin(fTime * 12.4 - dot(wp, vec3(63,32,56))) * 0.028;
+        float flickZ = cos(fTime * 6.1 + dot(wp, vec3(48,25,43))) * 0.050 + sin(fTime * 11.1 + dot(wp, vec3(33,17,30))) * 0.024;
         // Buoyant upward tongue stretch with subtle flickering lick
-        float stretchY = (0.026 + sin(fTime * 8.5 + ph * 1.1) * 0.044 + cos(fTime * 14.2 - ph) * 0.020)
+        float stretchY = (0.026 + sin(fTime * 8.5 + dot(wp, vec3(41,21,36))) * 0.044 + cos(fTime * 14.2 - ph) * 0.020)
                        * (isSoul ? 1.12 : 1.0);
         // Gentle wind lean when burning outdoors
         float windLean = 0.038 * (1.0 + rainStrength * 0.85) * skyFactor * WIND_STRENGTH;
@@ -49,7 +48,7 @@ vec3 computeWindOffset(vec3 worldPos, int blockId, bool isUpperVertex, float tim
     float t = ft * (1.35 + rainStrength * 0.85);
 
     // Large-scale traveling wind wave across the landscape
-    float macroGust = 0.65 + 0.35 * sin(wp.x * 0.15 + wp.z * 0.10 - t * 0.75);
+    float macroGust = 0.65 + 0.35 * sin(dot(wp.xz, vec2(3,2)) - t * 0.75);
 
 #ifdef WAVING_PLANTS
     // Ground plants & two-block-tall lower/upper halves share the exact same
@@ -57,9 +56,9 @@ vec3 computeWindOffset(vec3 worldPos, int blockId, bool isUpperVertex, float tim
     // grass, sunflowers & rose bushes sway as one seamless stem!
     if ((blockId == 10002 && isUpperVertex) || blockId == 10003) {
         float amp = (blockId == 10003 && isUpperVertex) ? 1.42 : 1.0;
-        float phase = wp.x * 0.90 + wp.z * 0.75 + wp.y * 0.35;
-        float swayX = sin(t * 2.1 + phase) * 0.065 + sin(t * 3.7 + phase * 1.5) * 0.022;
-        float swayZ = cos(t * 1.85 + phase * 1.15) * 0.055 + sin(t * 3.1 - phase) * 0.018;
+        float phase = dot(wp, vec3(18,7,15));
+        float swayX = sin(t * 2.1 + phase) * 0.065 + sin(t * 3.7 + dot(wp, vec3(27,11,23))) * 0.022;
+        float swayZ = cos(t * 1.85 + dot(wp, vec3(21,8,17))) * 0.055 + sin(t * 3.1 - phase) * 0.018;
         offset.x = (swayX + 0.025 * gust) * amp * strength * macroGust;
         offset.z = swayZ * amp * strength * macroGust;
     }
@@ -68,11 +67,11 @@ vec3 computeWindOffset(vec3 worldPos, int blockId, bool isUpperVertex, float tim
 #ifdef WAVING_LEAVES
     // Tree canopies: 3D flutter with gentle vertical bobbing
     if (blockId == 10004) {
-        float p1 = wp.x * 0.70 + wp.y * 0.55 + wp.z * 0.65;
-        float p2 = wp.x * 1.45 - wp.z * 1.30 + wp.y * 0.90;
+        float p1 = dot(wp, vec3(14,11,13));
+        float p2 = dot(wp, vec3(29,18,-26));
         offset.x = (sin(t * 1.65 + p1) * 0.042 + sin(t * 3.3 + p2) * 0.014) * strength * macroGust;
-        offset.y = (sin(t * 1.45 + p1 * 1.3) * 0.022 + cos(t * 2.8 + p2) * 0.008) * strength * macroGust;
-        offset.z = (cos(t * 1.55 + p1 * 0.9) * 0.038 + cos(t * 3.1 - p2) * 0.012) * strength * macroGust;
+        offset.y = (sin(t * 1.45 + dot(wp, vec3(18,14,17))) * 0.022 + cos(t * 2.8 + p2) * 0.008) * strength * macroGust;
+        offset.z = (cos(t * 1.55 + dot(wp, vec3(13,10,12))) * 0.038 + cos(t * 3.1 - p2) * 0.012) * strength * macroGust;
     }
 #endif
 

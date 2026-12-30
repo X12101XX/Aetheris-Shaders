@@ -12,6 +12,7 @@ out vec2 texcoord;
 out vec4 glcolor;
 
 #ifndef ENTITY_OVERLAY
+#include "/lib/util/entity_fire.glsl"
 uniform int entityId;
 out vec2 lmcoord;
 out vec3 viewNormal;
@@ -25,6 +26,7 @@ void main() {
     vec2 rawLM = (gl_TextureMatrix[1] * gl_MultiTexCoord1).xy;
     lmcoord = saturate((rawLM - 0.03125) / 0.9375);
     vEntId = float(entityId);
+    entityFireMaterial = identifyEntityFlame(texcoord, lmcoord.x, glcolor.rgb);
     viewNormal = safeNormalize(gl_NormalMatrix * gl_Normal);
 #endif
 

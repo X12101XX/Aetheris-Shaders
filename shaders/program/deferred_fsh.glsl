@@ -40,7 +40,8 @@ float computeGTAO(vec2 uv, vec3 viewPos, vec3 viewN, vec2 jitterUV, float dither
     float dist = max(-viewPos.z, 0.25);
     if (dist > 66.0) return 1.0;
 
-    float projRadius = clamp(0.95 * gbufferProjection[1][1] / dist, 0.004, 0.065);
+    // A 0.95-block radius projects to NDC first, then half as many UV units.
+    float projRadius = clamp(0.5 * 0.95 * gbufferProjection[1][1] / dist, 0.004, 0.065);
     float aspect = viewHeight / max(viewWidth, 1.0);
     vec2 radiusUV = vec2(projRadius * aspect, projRadius);
 

@@ -204,24 +204,27 @@ vec4 lenticularCloud(vec2 p, AtmosphereParams a, vec3 lit, float warp) {
     float choice = hash12(cell + vec2(62.4, 8.3));
     if (choice >= 0.32 || abs(q.x) > 0.37 || abs(q.y) > 0.25) return vec4(0.0);
 
-    float glow = 0.32 * a.dayFactor + a.sunsetFactor + 0.16 * a.nightFactor;
-    // Staggered lens caps, each with a cool belly and a sunlit lip.
-    vec4 stack = vec4(0.0);
-    for (int i = 0; i < 3; i++) {
-        float level = float(i);
-        vec2 uv = (q - vec2(0.017, 0.056) * (level - 1.0))
-                / vec2(0.30 - 0.057 * level, 0.061 - level * 0.008);
-        uv.y += 0.22 * uv.x * uv.x + warp * 0.16;
-        float r = dot(uv,uv);
-        float mask = 1.0 - smoothstep(0.63, 1.08, r);
-        vec3 color = lit * (0.67 + 0.30 * smoothstep(-0.5,0.65,uv.y));
-        color += mix(vec3(0.32,0.46,1.0),vec3(1.0,0.54,0.27),level * 0.5)
-               * glow * smoothstep(0.32,0.89,r);
-        stack.rgb = mix(stack.rgb, color, mask);
-        stack.a = max(stack.a, mask);
-    }
-    return vec4(stack.rgb, stack.a * 0.88);
-
+    // A single wind-sheared lens with a turbulent upper edge. The compact
+    // envelope reaches zero before the cell boundary, even at maximum tilt.
+    const float res = float(noiseTextureResolution);
+    vec2 wind = p * vec2(10.0, 22.0) + seed * 39.0;
+    float billow = texFbm2D(noisetex, wind, 3, res) - 0.5;
+    float fringe = smoothTexNoise2D(noisetex, wind * vec2(4.6, 5.7), res) - 0.5;
+    float x = q.x / mix(0.24, 0.33, seed.x);
+    float bend = 0.025 * x * x + 0.044 * warp + billow * 0.054;
+    float thickness = mix(0.065, 0.115, seed.y) * (1.0 + 0.28 * x * (seed.x - 0.5));
+    float y = (q.y + bend + 0.012 * fringe) / thickness;
+    float r = x*x + y*y + 0.56 * billow + 0.18 * fringe;
+    float feather = (1.0 - smoothstep(0.29, 0.37, abs(q.x)))
+                  * (1.0 - smoothstep(0.18, 0.25, abs(q.y)));
+    float mask = (1.0 - smoothstep(0.24, 1.28, r)) * feather;
+    float crest = smoothstep(-0.45, 0.95, y + 0.35 * billow);
+    vec3 color = lit * (0.64 + 0.32 * crest + 0.14 * billow);
+    float edge = smoothstep(0.12, 0.95, r) * (0.28 + 0.72 * crest);
+    float twilight = a.sunsetFactor * (1.0 - a.nightFactor);
+    vec3 rim = vec3(1.0, 0.56, 0.32) * (0.64 * twilight)
+             + vec3(0.78, 0.91, 1.0) * (0.18 * a.dayFactor + 0.035 * a.nightFactor);
+    return vec4(color + rim * edge, mask * 0.79);
 }
 
 // Straight alpha here. Callers premultiply once when placing behind the volume.

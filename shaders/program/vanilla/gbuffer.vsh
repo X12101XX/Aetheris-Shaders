@@ -1,6 +1,9 @@
 // Shared unjittered G-buffer vertex shader for the vanilla-like Nether / End pipeline.
 #include "/lib/util/math.glsl"
 
+#ifdef END_ENTITY
+#include "/lib/util/entity_fire.glsl"
+#endif
 #ifdef END_TERRAIN
 #include "/lib/lighting/block_material.glsl"
 in vec4 mc_Entity;
@@ -24,6 +27,9 @@ void main() {
     vec2 rawLM = (gl_TextureMatrix[1] * gl_MultiTexCoord1).xy;
     lmcoord = saturate((rawLM - 0.03125) / 0.9375);
     glcolor = gl_Color;
+#ifdef END_ENTITY
+    entityFireMaterial = identifyEntityFlame(texcoord, lmcoord.x, glcolor.rgb);
+#endif
     viewNormal = gl_NormalMatrix * gl_Normal;
     vec4 viewPos = gl_ModelViewMatrix * gl_Vertex;
 #ifdef END_TERRAIN

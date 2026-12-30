@@ -11,6 +11,9 @@ in vec2 texcoord;
 in vec2 lmcoord;
 in vec4 glcolor;
 in vec3 viewNormal;
+#ifndef END_GLOWING
+flat in int entityFireMaterial;
+#endif
 
 layout(location = 0) out vec4 outAlbedo;
 layout(location = 1) out vec4 outNormals;
@@ -26,6 +29,8 @@ void main() {
     if (entityId == 102 || entityId == 103) emission = 1.0;
 #ifdef END_GLOWING
     emission = 1.0;
+#else
+    if (entityFireMaterial != 0) emission = 1.0;
 #endif
     tex.rgb = mix(tex.rgb, entityColor.rgb, entityColor.a);
 

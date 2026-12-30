@@ -384,6 +384,59 @@ def check_entity_jitter(ctx):
     print("PASS entity, armor glint and outline positions over 16 TAA frames and both hand stages")
 
 
+def check_wind(ctx):
+    frag = "#version 430 core\n" + preprocess(str(ROOT / "lib/util/waving.glsl")) + """
+        out vec4 color;
+        void main() {
+            const int ids[5] = int[5](10002, 10003, 10004, 10017, 10018);
+            int row = int(gl_FragCoord.y);
+            int id = ids[row / 3];
+            vec3 p = vec3(3.6, 9.1, -12.3);
+            int axis = row % 3;
+            p[axis] = 20.0 * TAU - 0.0001;
+            float t = gl_FragCoord.x * 0.37;
+            vec3 before = computeWindOffset(p, id, true, t, 0.45, 1.0);
+            p[axis] += 0.0002;
+            vec3 after = computeWindOffset(p, id, true, t, 0.45, 1.0);
+            color = vec4(abs(after-before), length(after));
+        }
+    """
+    shader = ctx.program(vertex_shader=VERTEX, fragment_shader=frag)
+    target = ctx.simple_framebuffer((32, 15), dtype="f4")
+    target.use()
+    ctx.vertex_array(shader, []).render(vertices=3)
+    data = array("f", target.read(components=4, dtype="f4"))
+    for row in range(15):
+        samples = data[row*128:(row+1)*128]
+        assert max(samples[3::4]) > 0.01
+        assert max(max(samples[c::4]) for c in range(3)) < 0.00025, row
+    print("PASS all three wrap axes for plants, leaves, fire and soul fire")
+
+
+def check_clouds(ctx):
+    from random import Random
+    scene = Screen(ctx, "composite1.fsh", size=(256, 256), main="""
+        AtmosphereParams atm;
+        atm.dayFactor = 0;
+        atm.nightFactor = float(frameCounter);
+        atm.sunsetFactor = 1.0 - atm.nightFactor;
+        vec2 p = (texcoord - 0.5) * 6.0;
+        float warp = texFbm2D(noisetex, p * 3.6, 2, 256.0) - 0.5;
+        outColor = lenticularCloud(p, atm, vec3(0.0), warp);
+    """)
+    rng = Random(76)
+    tex = scene.textures["noisetex"]
+    tex.repeat_x = tex.repeat_y = True
+    tex.write(array("f", (rng.random() for _ in range(256*256*4))))
+    for night in (0, 1):
+        scene.program["frameCounter"].value = night
+        data = array("f", scene.draw())
+        edge = [(r,b) for r,b,a in zip(data[::4], data[2::4], data[3::4]) if 0.05 < a < 0.4]
+        assert len(edge) > 100
+        assert all((b > r) == bool(night) for r,b in edge), night
+    print("PASS soft cloud edges with warm twilight and cool moonlight")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     check_overlay(context)
@@ -395,3 +448,5 @@ if __name__ == "__main__":
     check_atmosphere(context)
     check_water(context)
     check_entity_jitter(context)
+    check_wind(context)
+    check_clouds(context)
