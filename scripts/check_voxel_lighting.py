@@ -256,6 +256,32 @@ def check_waterlogged_arms(grid):
     print("PASS waterlogged solids, tall wall arm and fence rail gap")
 
 
+def check_cauldron(grid):
+    (occ, red, green, blue), (fill, surface, rim, side) = grid.evaluate("""
+    vec4 voxel, lamp;
+    classifyVoxelBlock(10034, 15, vec3(1), vec3(1), voxel, lamp);
+    results[i] = i == 0 ? vec4(voxel.a, lamp.rgb)
+        : vec4(lamp.a, cauldronMaterial(1,-28), cauldronMaterial(1,-32), cauldronMaterial(0,-28));
+""", 2)
+    assert (surface, rim, side) == (21, 11, 11) and 0 < fill < 0.5
+    grid.block((64,64,64), occ, emission=(red, green, blue, fill))
+    grid.dispatch()
+    values = grid.evaluate("""
+    vec3 dir = i == 0 ? vec3(0,-1,0) : i == 1 ? vec3(0,1,0) : vec3(1,0,0);
+    vec3 center = macroCells[macroCellIndex(ivec3(16))].centroidAndCnt.xyz;
+    vec3 p = center - dir * 2.0;
+    if (i == 2) p.y = 64.5; // side probe centred below the rim
+    vec3 vis = traceVoxelShadowRay(alb, p, center, ivec3(64));
+    vec4 refl = traceVoxelReflectionRay(alb, emit, cache, p, dir, 8, vec3(0), vec3(0));
+    vec3 probe = sampleVoxelColoredProbe(emit, cache, p - 64.0, vec3(0));
+    results[i] = vec4(vis.r, refl.r, probe.r, center.y);
+""", 3)
+    assert min(values[0][:3]) > 0.01 and values[0][3] == 64.9375, values
+    assert all(max(v[:3]) == 0 for v in values[1:]), values
+    grid.block((64,64,64), 0)
+    print("PASS cauldron materials, upper opening and occluded iron shell")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     scene = Grid(context)
@@ -265,3 +291,4 @@ if __name__ == "__main__":
     check_dense_lights(scene)
     check_air_probes(scene)
     check_waterlogged_arms(scene)
+    check_cauldron(scene)

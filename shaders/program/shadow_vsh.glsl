@@ -38,7 +38,7 @@ flat out float vBlockId;
 bool isEmissiveBlockId(int id) {
     return (id == 10008 || id == 10009 || id == 10010 || id == 10016
          || id == 10017 || id == 10018 || id == 10019 || id == 10020
-         || (id >= 10021 && id <= 10029));
+         || id == 10034 || (id >= 10021 && id <= 10029));
 }
 
 void main() {

@@ -67,6 +67,9 @@ int mapBlockToMatId(int id) {
     if (id == 10017) return MAT_FIRE;
     if (id == 10018) return MAT_SOUL_FIRE;
     if (id == 10019) return MAT_LAVA;
+    // The lava quad is one pixel below the rim. Use model geometry so
+    // animated or recoloured lava never turns the iron frame emissive.
+    if (id == 10034) return cauldronMaterial(gl_Normal.y, at_midBlock.y);
     if (id == 10020) return MAT_NETHER_VEINS;
     return MAT_DEFAULT;
 }
@@ -74,7 +77,7 @@ int mapBlockToMatId(int id) {
 bool isTerrainEmissiveBlock(int id) {
     return (id == 10008 || id == 10009 || id == 10010 || id == 10016
          || id == 10017 || id == 10018 || id == 10019 || id == 10020
-         || (id >= 10021 && id <= 10029));
+         || id == 10034 || (id >= 10021 && id <= 10029));
 }
 
 void main() {

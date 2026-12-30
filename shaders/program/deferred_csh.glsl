@@ -59,6 +59,7 @@ void main() {
                 float areaWeight = em.a < 0.72 ? sq(emitterRadius(em.a)) : sq(em.a) * INV_PI;
                 float lumW = max(luminance(em.rgb), 0.05) * areaWeight;
                 vec3 voxelCenter = vec3(vc) + 0.5;
+                if (isLavaCauldron(imageLoad(voxelAlbedoImg, vc).a)) voxelCenter.y += 0.4375;
 
                 fluxSum += max(em.rgb, vec3(0.0)) * areaWeight;
                 posSum  += voxelCenter * lumW;

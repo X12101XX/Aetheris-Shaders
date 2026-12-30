@@ -96,6 +96,9 @@ void main() {
     vec4 albOcc = texelFetch(voxelAlbedoTex, vc, 0);
     vec4 emit = albOcc.a > 0.0 ? texelFetch(voxelEmitTex, vc, 0) : vec4(0.0);
 
+    // The cauldron shell reflects light but must not broadcast the lava's
+    // radiance through the isotropic cache or the radial emitter probe.
+    if (isLavaCauldron(albOcc.a)) emit = vec4(0.0);
     // deferred_b fills air, water and glass after the emitter masks are complete.
     if (albOcc.a < 0.45 && emit.a <= 0.005) return;
 
@@ -205,7 +208,7 @@ void main() {
             if (partialVoxel(aHit.a) && !hitsVoxelShape(aHit, origin - vec3(rvc), vec3(stepDir) * invDir, 256.0))
                 aHit.a = 0.0;
             vec4 eHit = aHit.a > 0.0 ? texelFetch(voxelEmitTex, rvc, 0) : vec4(0.0);
-            if (eHit.a > 0.005) {
+            if (eHit.a > 0.005 && (!isLavaCauldron(aHit.a) || seesCauldronLava(origin, rayDir, rvc))) {
                 gather += max(eHit.rgb, vec3(0.0)) * throughput;
                 if (aHit.a >= 0.72) break;
             }

@@ -137,11 +137,15 @@ vec3 vividEmitterHue(vec3 linCol, float satBoost) {
 //       0.26 : translucent stained glass / ice / slime / nether portal
 //       0.50 : partial emitter / leaves
 //       0.85 : solid opaque block
-//       220..249 / 255 : partial block shape (see voxel_shapes.glsl)
+//       220..250 / 255 : partial block shape (see voxel_shapes.glsl)
 //       1.00 : full-block emitter
 //   outEmitRad.rgb   = physical HDR emitted radiance
 //   outEmitRad.a     = physical fill radius [0.0 = non-emitter, 0.32..1.0]
 // ------------------------------------------------------------------------------
+int cauldronMaterial(float normalY, float midBlockY) {
+    return normalY > 0.5 && abs(midBlockY + 28.0) < 1.5 ? MAT_LAVA : MAT_METAL;
+}
+
 void classifyVoxelBlock(
     int blockId,
     float blockLightAttr,
@@ -218,6 +222,11 @@ void classifyVoxelBlock(
         // Soul Fire (electric cyan)
         outAlbedoOcc = vec4(vec3(0.08, 0.86, 1.00), 0.45);
         outEmitRad   = vec4(vec3(0.08, 0.86, 1.00) * (15.0 * emMul), 0.45);
+        return;
+    }
+    if (blockId == 10034) {
+        outAlbedoOcc = vec4(0.10, 0.11, 0.12, 250.0 / 255.0);
+        outEmitRad = vec4(vec3(1.0, 0.34, 0.04) * (7.0 * emMul), 0.375);
         return;
     }
     if (blockId == 10019) {
@@ -399,7 +408,7 @@ void packVoxelVertexData(
     // Non-occluding cutouts and fixed-colour lights need no atlas taps.
     if (blockId == 10001 || blockId == 10002 || blockId == 10003 || blockId == 10008
         || (blockId >= 10016 && blockId <= 10019) || (blockId >= 10021 && blockId <= 10023)
-        || (blockId >= 10029 && blockId <= 10033)) {
+        || (blockId >= 10029 && blockId <= 10034)) {
         classifyVoxelBlock(blockId, blockLightAttr, vec3(0.0), vec3(0.0), outAlbOcc, outEmit);
         return;
     }
@@ -482,6 +491,8 @@ vec3 traceVoxelShadowRay(
         float occ = vox.a;
         // An emitter may occupy its target voxel, but a handheld source
         // can also sit in the empty part of a non-emitting stair.
+        if (vc == targetVC && isLavaCauldron(occ))
+            return seesCauldronLava(originV, dir, vc) ? trans : vec3(0.0);
         if (vc == targetVC && !partialVoxel(occ)) return trans;
         if (occ >= 0.72) {
             if (partialVoxel(occ) && !hitsVoxelShape(vox, originV - vec3(vc), vec3(stepDir) * invDir, maxDist)) continue;
@@ -683,7 +694,7 @@ vec3 traceVoxelHemisphereRay(
         vec4 em = texelFetch(voxelEmitTex, vc, 0);
 
         // Direct emitter hit paired cleanly with far-field RIS NEE (wNear + wFar == 1.0)
-        if (em.a > 0.01) {
+        if (em.a > 0.01 && (!isLavaCauldron(occ) || seesCauldronLava(originV, dir, vc))) {
             if (occ >= 0.72) {
                 float wNear = 1.0 - smoothstep(3.0, 5.0, t);
                 radiance += em.rgb * throughput * wNear;
@@ -774,7 +785,7 @@ vec4 traceVoxelReflectionRay(
         if (partialVoxel(occ) && !hitsVoxelShape(vox, originV - vec3(vc), vec3(stepDir) * invDir, 256.0)) continue;
         vec4 em = texelFetch(voxelEmitTex, vc, 0);
         float conf = 1.0 - smoothstep(float(maxSteps) * 0.55, float(maxSteps), float(i));
-        if (em.a > 0.01) {
+        if (em.a > 0.01 && (!isLavaCauldron(occ) || seesCauldronLava(originV, dir, vc))) {
             // Specular rays must miss the empty corners of a torch voxel.
             float tHit;
             if (occ >= 0.72 || rayHitsEmitterSphere(originV, dir, vec3(vc) + 0.5, emitterRadius(em.a), tHit))
@@ -946,6 +957,7 @@ vec3 evaluateVoxelColoredLighting(
     uvec4 nearby = nearbyEmitters[macroCellIndex(centerMC)];
     bool hasNearby = any(notEqual(nearby, uvec4(0u)));
     vec4 startEm = hasNearby ? texelFetch(voxelEmitTex, startVC, 0) : vec4(0.0);
+    if (isLavaCauldron(first.a)) startEm = vec4(0.0);
     bool solidEmitter = startEm.a > 0.01 && first.a >= 0.72;
     vec3 n = abs(worldGeoN);
     ivec3 axis = n.y >= max(n.x, n.z) ? ivec3(0, 1, 0)

@@ -1,10 +1,24 @@
-// Partial solids use spare bytes 220..249 in voxelAlbedo.a (RGBA8).
+// Partial solids use spare bytes 220..250 in voxelAlbedo.a (RGBA8).
 // Full solids use 217 or 255. Material groups share the same shape codes.
 #ifndef AETHERIS_VOXEL_SHAPES_GLSL
 #define AETHERIS_VOXEL_SHAPES_GLSL
 
 bool partialVoxel(float occ) {
     return occ > 0.86 && occ < 0.999;
+}
+
+bool isLavaCauldron(float occ) {
+    return abs(255.0 * occ - 250.0) < 0.5;
+}
+
+// Only rays passing through the opening can see the liquid at y=15/16.
+bool seesCauldronLava(vec3 origin, vec3 dir, ivec3 cell) {
+    vec3 p = origin - vec3(cell);
+    if (p.y < 0.9375 || dir.y >= -1e-6) return false;
+    vec2 slope = dir.xz / dir.y;
+    vec2 rim = p.xz + slope * (min(1.0, p.y) - p.y);
+    vec2 surface = p.xz + slope * (0.9375 - p.y);
+    return all(lessThanEqual(max(abs(rim - 0.5), abs(surface - 0.5)), vec2(0.375)));
 }
 
 // at_midBlock points from each model vertex to its block centre in 1/64
@@ -99,6 +113,15 @@ bool hitsVoxelShape(vec4 voxel, vec3 p, vec3 invRay, float limit) {
         if (intersectsVoxelBox(p, invRay, lo, hi, limit)) return true;
         lo.y += 0.3125;
         hi.y += 0.3125;
+    } else if (shape == 30) {
+        // Filled bowl above the iron base, with four short feet.
+        lo.y = 0.1875;
+        if (intersectsVoxelBox(p, invRay, lo, hi, limit)) return true;
+        for (int i = 0; i < 4; ++i) {
+            lo = vec3((i & 1) == 0 ? 0.0 : 0.75, 0.0, i < 2 ? 0.0 : 0.75);
+            if (intersectsVoxelBox(p, invRay, lo, lo + vec3(0.25, 0.1875, 0.25), limit)) return true;
+        }
+        return false;
     } else if (shape >= 26) {
         // Door panels occupy the outer three pixels, including when open.
         if ((shape & 1) != 0) { p = p.zyx; invRay = invRay.zyx; }
