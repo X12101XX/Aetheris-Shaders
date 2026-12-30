@@ -142,10 +142,6 @@ vec3 vividEmitterHue(vec3 linCol, float satBoost) {
 //   outEmitRad.rgb   = physical HDR emitted radiance
 //   outEmitRad.a     = physical fill radius [0.0 = non-emitter, 0.32..1.0]
 // ------------------------------------------------------------------------------
-int cauldronMaterial(float normalY, float midBlockY) {
-    return normalY > 0.5 && abs(midBlockY + 28.0) < 1.5 ? MAT_LAVA : MAT_METAL;
-}
-
 void classifyVoxelBlock(
     int blockId,
     float blockLightAttr,

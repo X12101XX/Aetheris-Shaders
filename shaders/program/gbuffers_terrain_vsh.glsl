@@ -9,6 +9,7 @@
 #include "/lib/lighting/voxel.glsl"
 #include "/lib/lighting/voxel_detail.glsl"
 #include "/lib/lighting/labpbr.glsl"
+#include "/lib/lighting/block_material.glsl"
 
 in vec4 mc_Entity;
 in vec2 mc_midTexCoord;
@@ -41,39 +42,6 @@ out vec2 tileHalfSize;
 flat out float vMatId;
 flat out vec3 vBlockCenterFeet;
 
-int mapBlockToMatId(int id) {
-    if (id >= 10210 && id <= 10216) return MAT_SNOW;
-    if (id >= 10204 && id <= 10207) return MAT_METAL;
-    if (id >= 10100 && id < 10200) {
-        if (id >= 10180) return MAT_ICE;
-        if (id >= 10160) return MAT_SNOW;
-        if (id >= 10140) return MAT_POLISHED;
-        if (id >= 10120) return MAT_METAL;
-        return MAT_DEFAULT;
-    }
-    if (id == 10001) return MAT_WATER;
-    if (id == 10002 || id == 10003) return MAT_FOLIAGE;
-    if (id == 10004) return MAT_LEAVES;
-    if (id == 10005) return MAT_ICE;
-    if (id == 10006 || id == 10032) return MAT_GLASS;
-    if (id == 10007) return MAT_SNOW;
-    if (id == 10008 || id == 10021 || id == 10027 || id == 10028) return MAT_EMISSIVE_WARM;
-    if (id == 10009 || id == 10022 || id == 10023 || id == 10024 || id == 10029 || id == 10033) return MAT_EMISSIVE_COOL;
-    if (id == 10010 || id == 10016 || id == 10025 || id == 10026) return MAT_EMISSIVE_MAGIC;
-    if (id == 10011 || id == 10031) return MAT_METAL;
-    if (id == 10012) return MAT_POLISHED;
-    if (id == 10013) return MAT_ORE;
-    if (id == 10014) return MAT_SLIME;
-    if (id == 10017) return MAT_FIRE;
-    if (id == 10018) return MAT_SOUL_FIRE;
-    if (id == 10019) return MAT_LAVA;
-    // The lava quad is one pixel below the rim. Use model geometry so
-    // animated or recoloured lava never turns the iron frame emissive.
-    if (id == 10034) return cauldronMaterial(gl_Normal.y, at_midBlock.y);
-    if (id == 10020) return MAT_NETHER_VEINS;
-    return MAT_DEFAULT;
-}
-
 bool isTerrainEmissiveBlock(int id) {
     return (id == 10008 || id == 10009 || id == 10010 || id == 10016
          || id == 10017 || id == 10018 || id == 10019 || id == 10020
@@ -91,7 +59,7 @@ void main() {
     vanillaAO = saturate(gl_Color.a);
 
     int blockId = int(floor(mc_Entity.x + 0.5));
-    vMatId = float(mapBlockToMatId(blockId));
+    vMatId = float(mapBlockToMatId(blockId, gl_Normal.y, at_midBlock.y));
 
     vec4 viewPos = gl_ModelViewMatrix * gl_Vertex;
     vec3 feetPos = (gbufferModelViewInverse * viewPos).xyz;

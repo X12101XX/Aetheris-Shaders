@@ -1,6 +1,19 @@
 // Shared unjittered G-buffer vertex shader for the vanilla-like Nether / End pipeline.
 #include "/lib/util/math.glsl"
 
+#ifdef END_TERRAIN
+#include "/lib/lighting/block_material.glsl"
+in vec4 mc_Entity;
+in vec4 at_midBlock;
+flat out int terrainMaterial;
+#endif
+#ifdef END_BLOCK_ENTITY
+uniform mat4 gbufferModelViewInverse;
+uniform int blockEntityId;
+out vec3 feetPosOut;
+flat out float vBEntityId;
+#endif
+
 out vec2 texcoord;
 out vec2 lmcoord;
 out vec4 glcolor;
@@ -12,5 +25,13 @@ void main() {
     lmcoord = saturate((rawLM - 0.03125) / 0.9375);
     glcolor = gl_Color;
     viewNormal = gl_NormalMatrix * gl_Normal;
-    gl_Position = gl_ProjectionMatrix * gl_ModelViewMatrix * gl_Vertex;
+    vec4 viewPos = gl_ModelViewMatrix * gl_Vertex;
+#ifdef END_TERRAIN
+    terrainMaterial = mapBlockToMatId(int(floor(mc_Entity.x + 0.5)), gl_Normal.y, at_midBlock.y);
+#endif
+#ifdef END_BLOCK_ENTITY
+    feetPosOut = (gbufferModelViewInverse * viewPos).xyz;
+    vBEntityId = float(blockEntityId);
+#endif
+    gl_Position = gl_ProjectionMatrix * viewPos;
 }

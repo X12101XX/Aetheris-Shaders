@@ -17,6 +17,6 @@ void main() {
     vec3 albedo = srgbToLinear(tex.rgb);
     float blockLight = saturate(lmcoord.x);
     float bCurve = blockLight > 0.001 ? pow(0.8, 15.0 * (1.0 - blockLight)) : 0.0;
-    vec3 lit = albedo * (vec3(0.06) + bCurve * vec3(1.0, 0.92, 0.82));
+    vec3 lit = albedo * (vec3(0.22, 0.20, 0.25) + bCurve * vec3(1.0, 0.92, 0.82));
     outColor = vec4(max(lit, vec3(0.0)), tex.a);
 }

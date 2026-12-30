@@ -75,7 +75,7 @@ class Grid:
 
     def evaluate(self, code, n=1):
         header = "#version 430 core\n#define VOXEL_USE_MACRO_SSBO\n"
-        shader = self.ctx.compute_shader(header + source("lib/water/thickness.glsl") + """
+        shader = self.ctx.compute_shader(header + source("lib/lighting/block_material.glsl") + source("lib/water/thickness.glsl") + """
 layout(local_size_x = 1) in;
 layout(std430, binding = 2) buffer Output { vec4 results[]; };
 uniform sampler3D alb, emit, cache;

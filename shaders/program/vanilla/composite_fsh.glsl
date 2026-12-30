@@ -32,7 +32,7 @@ void resolveTranslucency() {
     vec4 transAlbedo = texture(colortex5, texcoord);
     float blockLight = saturate(transData.r);
     float bCurve = blockLight > 0.001 ? pow(0.8, 15.0 * (1.0 - blockLight)) : 0.0;
-    vec3 litTint = transAlbedo.rgb * (vec3(0.08) + bCurve * vec3(1.0, 0.93, 0.83));
+    vec3 litTint = transAlbedo.rgb * (vec3(0.22, 0.20, 0.25) + bCurve * vec3(1.0, 0.93, 0.83));
 
     // transData.b == 1 marks water (alpha already ~0.62); others use texture alpha
     float alpha = saturate(transAlbedo.a);

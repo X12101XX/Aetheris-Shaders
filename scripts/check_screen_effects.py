@@ -158,8 +158,29 @@ void main() {
     print("PASS monotone anamorphic bloom, energy conservation and stable wide beam halos")
 
 
+def check_end(ctx):
+    scene = Screen(ctx, "world1/deferred1.fsh", size=(16, 8))
+    scene.fill("depthtex0", 1.0)
+    scene.fill("colortex0", 0.02, 0.01, 0.03)
+    scene.fill("colortex2", 0, 0, 1/255, 1)
+    sky = array("f", scene.draw())
+    assert all(isclose(r, 0.02, abs_tol=1e-6) for r in sky[::4]), sky[:4]
+    scene.fill("colortex2", 0)
+    dust = array("f", scene.draw())[::4]
+    assert max(dust) - min(dust) > 0.001 and min(dust) > 0
+    scene.fill("depthtex0", 0.95)
+    scene.fill("colortex1", 0.5, 1, 0.5, 1)
+    scene.fill("colortex0", 0.2, 0.1, 0.4)
+    ambient = array("f", scene.draw())
+    scene.fill("colortex3", 0, 0, 0, 1)
+    emissive = array("f", scene.draw())
+    assert 0.035 < ambient[0] < 0.08 and isclose(emissive[0], 0.2, abs_tol=1e-6)
+    print("PASS End skybox, fallback sky, ambient and full-bright material")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     check_overlay(context)
     check_beacon(context)
     check_halation(context)
+    check_end(context)

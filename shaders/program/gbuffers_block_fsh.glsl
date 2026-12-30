@@ -106,7 +106,11 @@ void main() {
 
         albedoLinear = galaxy;
         matId = MAT_EMISSIVE_MAGIC;
+#ifdef DIMENSION_END
+        pbr = vec4(0.92, 0.08, 0.0, 1.0);
+#else
         pbr = vec4(0.92, 0.08, 0.0, 0.46);
+#endif
     }
 
     outAlbedo   = vec4(albedoLinear, 1.0);
