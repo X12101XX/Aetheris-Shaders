@@ -12,6 +12,7 @@
 #include "/lib/util/hand.glsl"
 #include "/lib/atmosphere/sky.glsl"
 #ifndef DIMENSION_NETHER
+#include "/lib/util/shadow_grid.glsl"
 #include "/lib/atmosphere/clouds.glsl"
 #endif
 
@@ -281,8 +282,8 @@ void applyUnifiedVolumetricFog(
     float invFogSteps = 1.0 / float(fogSteps);
 
     // Precompute affine shadow-clip ray ONCE outside the loop (eliminates 2 mat4*vec4 per step!)
-    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
-                                       float(shadowMapResolution));
+    mat4 shadowView = resolveStableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                              float(shadowMapResolution));
     vec3 shadowClipOrigin = (shadowProjection * shadowView[3]).xyz;
     vec3 shadowClipDir    = mat3(shadowProjection) * (mat3(shadowView) * rayDirWorld);
 
@@ -456,8 +457,8 @@ vec3 computeVolumetricLight(
     float phase = dualPhaseHG(cosTheta, 0.74, 0.18, 0.28);
 
     // Precompute affine shadow-clip ray ONCE outside the loop
-    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
-                                       float(shadowMapResolution));
+    mat4 shadowView = resolveStableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                              float(shadowMapResolution));
     vec3 shadowClipOrigin = (shadowProjection * shadowView[3]).xyz;
     vec3 shadowClipDir    = mat3(shadowProjection) * (mat3(shadowView) * rayDirWorld);
 

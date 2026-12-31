@@ -267,7 +267,7 @@ void main()""").replace("gl_Position =", """
                              depth_attachment=ctx.depth_texture((16, 16)))
     target.use()
     ctx.enable(moderngl.DEPTH_TEST)
-    for block in (10002, 10003, 10004):
+    for block in (10002, 10003):
         prog["blockId"].value = block
         for backing in (1., .75):
             for fraction in (0., .5, 1.):
@@ -279,8 +279,19 @@ void main()""").replace("gl_Position =", """
                 assert abs(depth[4]-.5) < 1e-5 and abs(depth[10]-backing) < 1e-5
                 for z, flag in zip(depth, flags):
                     assert flag == float(z < 1.), (block, fraction, z, flag)
+    # Tree leaves (10004) render as solid opaque canopies without binary cutout strobing.
+    prog["blockId"].value = 10004
+    for backing in (1., .75):
+        for fraction in (0., .5, 1.):
+            prog["phase"].value = fraction/16
+            target.clear(alpha=1. if backing < 1 else 0., depth=backing)
+            vao.render(vertices=3)
+            flags = array("f", target.read(attachment=1, components=4, dtype="f4"))[3::4]
+            depth = array("f", target.read(attachment=-1, components=1, dtype="f4"))
+            assert all(abs(z - .5) < 1e-5 for z in depth), (10004, fraction, min(depth), max(depth))
+            assert all(flag == 1. for flag in flags), (10004, fraction)
     ctx.disable(moderngl.DEPTH_TEST)
-    print("vegetation cutouts over sky and solid roofs: PASS")
+    print("vegetation cutouts and solid leaf canopy: PASS")
 
 
 def check_held_light(ctx):
@@ -496,6 +507,141 @@ void main() {
     print("grazing receiver plane and continuous PCF edge: PASS")
 
 
+def check_merged_player_shadow(ctx):
+    """Player shadows overlapping terrain shadows must never leak bright halos."""
+    for quality in (2, 0):
+        source = preprocess(str(ROOT / "lib/lighting/shadows.glsl"))
+        source = source.replace("#define SHADOW_QUALITY 2", f"#define SHADOW_QUALITY {quality}")
+        prog = ctx.program(vertex_shader=VERTEX, fragment_shader="#version 330\n" + source + """
+uniform sampler2D shadowDepth, casterData;
+uniform vec2 gridShift;
+out vec4 result;
+void main() {
+    mat4 mv = mat4(1,0,0,0, 0,0,1,0, 0,-1,0,0, 0,0,0,1);
+    mat4 sp = mat4(1./160.,0,0,0, 0,1./160.,0,0, 0,0,-1./256.,0, 0,0,0,1);
+    float x = (gl_FragCoord.x / 128. - 0.5) * 2.0;
+    vec3 p = vec3(x, -2.0, 0.0);
+    float player, water;
+    vec3 vis = sampleSurfaceShadow(shadowDepth, shadowDepth, casterData, casterData,
+                                   p, vec3(0,1,0), mv, sp, vec3(gridShift, 1.0),
+                                   false, player, water);
+    result = vec4(vis.r, player, 0., 1.);
+}
+""")
+        target = ctx.simple_framebuffer((128, 1), dtype="f4")
+        target.use()
+        vao = ctx.vertex_array(prog, [])
+        size = 64
+        depth_tex = ctx.texture((size, size), 1, array("f", [0.5]) * size**2, dtype="f4")
+        depth_tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+        # Central band carries player caster flag (a=0) inside a solid terrain shadow (a=1).
+        caster_row = []
+        for i in range(size):
+            is_player = (size // 2 - 4 <= i <= size // 2 + 4)
+            caster_row.extend((0.5, 1.0, 1.0, 0.0 if is_player else 1.0))
+        caster_tex = ctx.texture((size, size), 4, array("f", caster_row) * size, dtype="f4")
+        caster_tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+        depth_tex.use(0)
+        caster_tex.use(1)
+        prog["shadowDepth"].value = 0
+        prog["casterData"].value = 1
+        for gx in (-0.48, -0.25, 0.0, 0.25, 0.48):
+            prog["gridShift"].value = (gx, 0.0)
+            vao.render(vertices=3)
+            vis = array("f", target.read(components=4, dtype="f4"))[::4]
+            assert max(vis) < 0.001, (quality, gx, max(vis))
+        depth_tex.release()
+        caster_tex.release()
+    print("merged player + terrain shadow (zero bright halo): PASS")
+
+
+def check_sunlit_block_corner(ctx):
+    """A sunlit vertical wall on a flat floor must not self-shadow along the corner."""
+    source = "#version 330\n" + preprocess(str(ROOT / "lib/lighting/shadows.glsl"))
+    prog = ctx.program(vertex_shader=VERTEX, fragment_shader=source + """
+uniform sampler2D shadowDepth, casterData;
+uniform float overhang;
+out vec4 result;
+void main() {
+    // Grazing sun from (+0.12, +0.99277, 0): shadow +Z = lightDir, +X = (0.99277, -0.12, 0).
+    vec3 L = normalize(vec3(0.12, 0.9927739, 0.0));
+    vec3 R = normalize(vec3(L.y, -L.x, 0.0));
+    vec3 U = vec3(0.0, 0.0, 1.0);
+    mat4 mv = mat4(
+        R.x, U.x, L.x, 0.0,
+        R.y, U.y, L.y, 0.0,
+        R.z, U.z, L.z, 0.0,
+        0.0, 0.0, 0.0, 1.0
+    );
+    mat4 sp = mat4(1./10.,0,0,0, 0,1./10.,0,0, 0,0,-1./256.,0, 0,0,0,1);
+    // Walk up the sunlit +X wall face (x=0, y in [0.06, 0.90]).
+    float y = mix(0.06, 0.90, gl_FragCoord.x / 64.0);
+    vec3 p = vec3(0.0, y, 0.0);
+    float player, water;
+    vec3 vis = sampleSurfaceShadow(shadowDepth, shadowDepth, casterData, casterData,
+                                   p, vec3(1,0,0), mv, sp, vec3(0.0), false, player, water);
+    result = vec4(vis.r, overhang, 0., 1.);
+}
+""")
+    target = ctx.simple_framebuffer((64, 1), dtype="f4")
+    target.use()
+    vao = ctx.vertex_array(prog, [])
+    size = 128
+    # Orthographic raster at the default 2048/160 texel scale (128/10 = 12.8).
+    # Tests the sunlit +X wall (x=0, y in [0,1]) meeting floor y=0 (x >= 0),
+    # versus a 1-block-thick overhanging roof (top face at y=2.0).
+    L = (0.12 / (0.12**2 + 0.9927739**2)**0.5, 0.9927739 / (0.12**2 + 0.9927739**2)**0.5)
+    # Octahedral encode of +Y=(0,1,0) is (0.5, 1.0); +X=(1,0,0) is (1.0, 0.5).
+    for overhang in (0.0, 1.0):
+        depth_row = []
+        caster_row = []
+        for i in range(size):
+            # Distorted clip x inside linear core: x_light = (u*2 - 1) * SHADOW_SCALE * 10
+            u = (i + 0.5) / size
+            x_light = (u * 2.0 - 1.0) * 0.2945 * 10.0
+            if overhang > 0.5:
+                # 1-block-thick overhanging roof above the wall (top face y = 2.0)
+                x_w = (x_light + L[0] * 2.0) / L[1]
+                z_light = L[0] * x_w + L[1] * 2.0
+                enc = (0.5, 1.0)
+            elif x_light >= 0.0:
+                # Flat floor at y = 0.0, x >= 0
+                x_w = x_light / L[1]
+                z_light = L[0] * x_w
+                enc = (0.5, 1.0)
+            elif x_light >= -L[0]:
+                # Sunlit +X wall at x = 0.0, y in [0, 1]
+                y_w = -x_light / L[0]
+                z_light = L[1] * y_w
+                enc = (1.0, 0.5)
+            else:
+                # Top face of block at y = 1.0, x <= 0
+                x_w = (x_light + L[0]) / L[1]
+                z_light = L[0] * x_w + L[1] * 1.0
+                enc = (0.5, 1.0)
+            d = 0.5 - z_light / 1024.0
+            depth_row.append(d)
+            caster_row.extend((enc[0], enc[1], 1.0, 1.0))
+        depth_tex = ctx.texture((size, size), 1, array("f", depth_row) * size, dtype="f4")
+        caster_tex = ctx.texture((size, size), 4, array("f", caster_row) * size, dtype="f4")
+        for tex in (depth_tex, caster_tex):
+            tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+        depth_tex.use(0)
+        caster_tex.use(1)
+        prog["shadowDepth"].value = 0
+        prog["casterData"].value = 1
+        prog["overhang"].value = overhang
+        vao.render(vertices=3)
+        vis = array("f", target.read(components=4, dtype="f4"))[::4]
+        if overhang < 0.5:
+            assert min(vis) > 0.99, ("sunlit block corner self-shadow", min(vis))
+        else:
+            assert max(vis) < 0.01, ("overhanging roof light leak", max(vis))
+        depth_tex.release()
+        caster_tex.release()
+    print("sunlit block corner and overhanging roof: PASS")
+
+
 def check_projection(ctx):
     source = "#version 330\n" + preprocess(str(ROOT / "lib/util/space.glsl"))
     prog = ctx.program(vertex_shader=VERTEX, fragment_shader=source + """
@@ -525,10 +671,47 @@ void main() {
     print("shadow projection: PASS (4096 radii)")
 
 
+def check_altitude_shadow_stability(ctx):
+    """Hovering at high Y (e.g. Y=124) under slow sun rotation must not teleport."""
+    source = "#version 330\n" + preprocess(str(ROOT / "lib/util/space.glsl"))
+    prog = ctx.program(vertex_shader=VERTEX, fragment_shader=source + """
+out vec4 result;
+void main() {
+    float ang = 0.5 + gl_FragCoord.x * 0.000087;
+    float ca = cos(ang), sa = sin(ang);
+    mat4 mv = mat4(
+        ca, 0., sa, 0.,
+        sa * 0.6, 0.8, -ca * 0.6, 0.,
+        -sa * 0.8, 0.6, ca * 0.8, 0.,
+        0., 0., 0., 1.
+    );
+    mat4 proj = mat4(1./160.,0,0,0, 0,1./160.,0,0, 0,0,-1./256.,0, 0,0,0,1);
+    float pitch = (2.0 * SHADOW_SCALE / 2048.0) / proj[0][0];
+    mat4 aligned = stableShadowView(mv, proj, vec3(10.3, 124.0, 12.7), 2048.0);
+    result = vec4(aligned[3].xy / pitch, 0., 1.);
+}
+""")
+    target = ctx.simple_framebuffer((300, 1), dtype="f4")
+    target.use()
+    ctx.vertex_array(prog, []).render(vertices=3)
+    data = array("f", target.read(components=4, dtype="f4"))
+    xs, ys = data[0::4], data[1::4]
+    max_step = 0.0
+    for i in range(1, len(xs)):
+        dx = ((xs[i] - xs[i - 1] + 0.5) % 1.0) - 0.5
+        dy = ((ys[i] - ys[i - 1] + 0.5) % 1.0) - 0.5
+        max_step = max(max_step, (dx * dx + dy * dy) ** 0.5)
+    assert max_step < 0.05, ("Y=124 sun-rotation seam jump", max_step)
+    print(f"high-altitude shadow stability (Y=124): PASS (max_step={max_step:.5f} px)")
+
+
 def main():
     ctx = moderngl.create_standalone_context(backend="egl", require=330)
     check_projection(ctx)
+    check_altitude_shadow_stability(ctx)
     check_grazing_plane(ctx)
+    check_sunlit_block_corner(ctx)
+    check_merged_player_shadow(ctx)
     check_leaf_coverage(ctx)
     check_held_light(ctx)
     check_partial_voxels(ctx)

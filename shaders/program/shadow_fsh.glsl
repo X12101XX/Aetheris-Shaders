@@ -40,9 +40,19 @@ void main() {
         return;
     }
 
-    // Resolve cutouts before writing depth. A discarded leaf exposes the
-    // next caster along the ray, which may be a completely solid roof.
-    bool vegetation = blockId == 10002 || blockId == 10003 || blockId == 10004;
+    // Render tree leaf canopies as full-opaque casters so sub-texel leaf holes
+    // never strobe under sun rotation or camera travel and never leak light
+    // through solid roofs behind canopies.
+    if (blockId == 10004) {
+        vec3 leaf = textureLod(gtexture, midTexCoord, 2.0).rgb * glcolor.rgb;
+        outShadowColor0 = vec4(leaf, 1.0);
+        outShadowColor1 = vec4(encodeNormal(worldN), 1.0, 1.0);
+        return;
+    }
+
+    // Resolve cutouts before writing depth. A discarded grass/vine hole exposes
+    // the next caster along the ray, which may be a completely solid roof.
+    bool vegetation = blockId == 10002 || blockId == 10003;
     vec2 dx = dFdx(texcoord), dy = dFdy(texcoord);
     vec4 texSample;
 #if SHADOW_QUALITY > 0

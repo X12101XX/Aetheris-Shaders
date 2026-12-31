@@ -17,6 +17,7 @@
 #include "/lib/lighting/voxel.glsl"
 #include "/lib/water/water.glsl"
 #ifndef DIMENSION_NETHER
+#include "/lib/util/shadow_grid.glsl"
 #include "/lib/atmosphere/clouds.glsl"
 #include "/lib/lighting/raytrace.glsl"
 #endif
@@ -177,8 +178,8 @@ void main() {
             vec4 worldRT = vec4(0.0);
 #ifndef DIMENSION_NETHER
 #ifdef RT_REFLECTIONS
-            mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
-                                               float(shadowMapResolution));
+            mat4 shadowView = resolveStableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                                      float(shadowMapResolution));
             mat4 shadowInv = stableShadowInverse(shadowModelView, shadowView, shadowModelViewInverse);
             worldRT = traceWorldShadowReflection(
                 shadowtex1, shadowcolor0, shadowcolor1,

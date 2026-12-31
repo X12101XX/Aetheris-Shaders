@@ -6,6 +6,9 @@
 #include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
 #include "/lib/util/space.glsl"
+#ifndef DIMENSION_NETHER
+#include "/lib/util/shadow_grid.glsl"
+#endif
 #include "/lib/util/waving.glsl"
 #include "/lib/lighting/voxel.glsl"
 #include "/lib/lighting/voxel_detail.glsl"
@@ -97,9 +100,12 @@ void main() {
     vec3 worldPos = feetPos + cameraPosition;
     bool isUpper = texcoord.y < mc_midTexCoord.y;
     vec3 windOffset = computeWindOffset(worldPos, blockId, isUpper, frameTimeCounter, rainStrength, skylight);
-    feetPos += windOffset;
-    mat4 shadowView = stableShadowView(shadowModelView, gl_ProjectionMatrix, cameraPosition,
-                                       float(shadowMapResolution));
+    // Damp foliage sway in the shadow map outside the dense near core so distant
+    // tree silhouettes stay locked to the coarser outer shadow texels.
+    float windShadowFade = 1.0 - smoothstep(22.0, 42.0, length(feetPos));
+    feetPos += windOffset * windShadowFade;
+    mat4 shadowView = resolveStableShadowView(shadowModelView, gl_ProjectionMatrix, cameraPosition,
+                                              float(shadowMapResolution));
     vec4 clipPos = gl_ProjectionMatrix * (shadowView * vec4(feetPos, 1.0));
     gl_Position = projectShadowCaster(clipPos, feetPos, shadowView, gl_ProjectionMatrix,
                                       vec2(shadowMapResolution), entityId == ENTITY_PLAYER);
