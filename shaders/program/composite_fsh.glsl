@@ -26,6 +26,9 @@ uniform sampler2D colortex5;
 uniform sampler2D colortex6;
 uniform sampler2D colortex7;
 uniform sampler2D colortex13;
+#ifdef DIMENSION_OVERWORLD
+uniform sampler2D colortex15;
+#endif
 uniform sampler2D depthtex0;
 uniform sampler2D depthtex1;
 uniform sampler3D voxelAlbedoTex;
@@ -247,7 +250,7 @@ void resolveTranslucency(bool hasOverlay) {
         getBiomeWaterOpticalProps(transAlbedo.rgb, absorption, scatterCol, crestTint, biomeFoamScale);
 
         vec3 hemiWaterAmb = mix(atm.ambientGround, atm.ambientSky, 0.72) * ambScale;
-        vec3 waterLight = (hemiWaterAmb * 0.88 + atm.directColor * (0.28 + 0.72 * shadowVis) * 0.42 * directVis) * skyVis
+        vec3 waterLight = (hemiWaterAmb * 0.88 + atm.directColor * shadowVis * 0.42 * directVis) * skyVis
                         + voxelProbe * 0.85 + handLight
                         + vec3(0.008, 0.015, 0.022);
 
@@ -306,7 +309,7 @@ void resolveTranslucency(bool hasOverlay) {
                 }
                 vec3 skyRefl = vec3(0.0);
                 if (voxelRT.a < 0.995 && worldRT.a < 0.995) {
-                    skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, true) * skyVis;
+                    skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, true, shadowVis * directVis) * skyVis;
 #ifndef DIMENSION_NETHER
                     if (ssrWeight > 0.0 && worldRefl.y > 0.015 && skyVis > 0.08) {
                         vec4 reflClouds = renderFastCloudReflection(worldRefl, worldPos, atm, frameTimeCounter) * ssrWeight;
@@ -517,7 +520,20 @@ void resolveTranslucency(bool hasOverlay) {
 
 void main() {
     vec4 overlay = texelFetch(colortex13, ivec2(gl_FragCoord.xy), 0);
-    resolveTranslucency(any(greaterThan(overlay, vec4(0.0))));
+    bool hasOverlay = any(greaterThan(overlay, vec4(0.0)));
+    resolveTranslucency(hasOverlay);
+#ifdef DIMENSION_OVERWORLD
+    // Opaque particles may be drawn before water. Only attenuate those
+    // behind the water surface, leaving foreground smoke and sparks intact.
+    if (hasOverlay && isEyeInWater == 0) {
+        ivec2 pixel = ivec2(gl_FragCoord.xy);
+        vec4 surface = texelFetch(colortex7, pixel, 0);
+        if (surface.a > 0.0 && int(surface.b * 255.0 + 0.5) == MAT_WATER) {
+            float submerged = texelFetch(colortex15, pixel, 0).r - surface.a;
+            overlay *= exp(-max(submerged - 0.05, 0.0) * 0.65);
+        }
+    }
+#endif
     // Preserve the player/shadow rejection mask in scene alpha. Lightning
     // contributes even if it is the only effect and coverage is zero.
     outColor.rgb = outColor.rgb * (1.0 - saturate(overlay.a)) + overlay.rgb;

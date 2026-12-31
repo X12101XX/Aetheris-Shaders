@@ -97,7 +97,24 @@ def check_overlay(ctx):
                 result = unpack("4f", scene.draw())
                 expected = [v*(1-overlay[3])+a for v, a in zip(base[:3], overlay)] + [base[3]]
                 assert all(isclose(v, e, abs_tol=1e-4) for v, e in zip(result, expected)), (mat, result, expected)
-    print("PASS foreground smoke and additive lightning over water, glass, portal and sky")
+    # Particles below the waterline can also be rendered before water.
+    # Keep the same screen position while varying their clip W.
+    scene.fill("colortex7", 0, 0, 2/255, 4)
+    scene.fill("depthtex0", 1 - 0.05/4)
+    scene.fill("depthtex1", 1 - 0.05/24)
+    scene.fill("colortex13", 0)
+    base = unpack("4f", scene.draw())
+    scene.fill("colortex13", 0, 0, 1, 1)
+    for z in (2., 4., 6., 20.):
+        scene.fill("colortex15", z)
+        result = unpack("4f", scene.draw())
+        if z <= 4.:
+            assert result[:3] == (0., 0., 1.)
+        elif z == 6.:
+            assert base[2] < result[2] < 1.
+        else:
+            assert abs(result[2] - base[2]) < .001
+    print("PASS submerged particles, foreground smoke and additive lightning over water, glass, portal and sky")
 
 
 def check_beacon(ctx):
@@ -263,6 +280,51 @@ void main() {
     print("PASS TAA HDR envelope and first-frame colour/visibility reset")
 
 
+def check_ridge_shadows(ctx):
+    scene = Screen(ctx, "composite1.fsh", {"TAA_ENABLED": False}, main="""
+        vec3 dir = normalize(sunPosition);
+        AtmosphereParams atm = computeAtmosphereParams(dir, -dir, 0., 0.);
+        outColor = vec4(forwardSunVisibility(dir, atm),
+            sampleVolumetricShadow(vec3(0), vec3(0), 8., 1., atm, 0., false, false).r,
+            sampleVolumetricShadow(vec3(0), vec3(0), shadowDistance, 1., atm, 0., false, false).r,
+            sampleVolumetricShadow(vec3(0,0,3), vec3(0), 8., 1., atm, 0., false, false).r);
+    """)
+    scene.program["sunPosition"].value = (0, 0.1, -1)
+    scene.program["shadowProjection"].value = (1/160,0,0,0, 0,1/160,0,0, 0,0,-1/256,0, 0,0,0,1)
+    scene.fill("depthtex1", 1)
+    scene.fill("shadowtex0", 1)
+    scene.fill("shadowtex1", 1)
+    assert unpack("4f", scene.draw()) == (1, 1, 0, 0)
+    scene.fill("depthtex1", 0.9995)
+    scene.fill("shadowtex0", 0.4999)
+    scene.fill("shadowcolor0", 1, 1, 1, 1)
+    assert unpack("4f", scene.draw()) == (0, 0, 0, 0)
+    scene.program["sunPosition"].value = (0, .5, -1)
+    assert unpack("4f", scene.draw())[0] == 0.
+    scene.fill("shadowcolor0", 0.8, 0.5, 0.2, 0.5)
+    assert unpack("4f", scene.draw())[1] > 0
+    scene.fill("shadowtex1", 0.49995)
+    assert unpack("4f", scene.draw()) == (0, 0, 0, 0)
+    print("PASS occluded solar disk, fog range, tinted glass and opaque blocker behind glass")
+
+
+def check_solar_highlights(ctx):
+    scene = Screen(ctx, "final.fsh", {"TAA_ENABLED": False}, main="""
+        vec3 dir = normalize(sunPosition);
+        AtmosphereParams atm = computeAtmosphereParams(dir, -dir, 0., 0.);
+        fragColor = vec4(computeSkyColor(dir, atm, 0., 0, true, 0.).r,
+                         computeSkyColor(dir, atm, 0., 0, true, 1.).r,
+                         computeLensFlare(texcoord, vec2(1920, 1080), atm).r, 1.);
+    """)
+    scene.program["sunPosition"].value = (0, .25, -1)
+    scene.fill("depthtex0", 1.)
+    shadow, sun, flare, _ = unpack("4f", scene.draw())
+    assert shadow < 2. and sun > 10. and flare > .001, (shadow, sun, flare)
+    scene.fill("depthtex0", .9997)
+    assert unpack("4f", scene.draw())[2] == 0.
+    print("PASS shadowed sky reflections and lens flare behind distant terrain")
+
+
 def check_atmosphere(ctx):
     # Use identical paths to the far plane. The sky must receive the same
     # shafts, with no second application of the terrain fog colour.
@@ -276,8 +338,10 @@ def check_atmosphere(ctx):
         outColor = vec4(a.r, b.r, terrain.r, sky.r);
     """)
     scene.fill("shadowtex0", 1)
-    for name in ("shadowProjection", "shadowModelView"):
-        scene.program[name].value = tuple(float(i % 5 == 0) for i in range(16))
+    # An identity projection puts every sample beyond two blocks outside
+    # the map. Use a real orthographic range for the positive control.
+    scene.program["shadowModelView"].value = tuple(float(i % 5 == 0) for i in range(16))
+    scene.program["shadowProjection"].value = (1/160,0,0,0, 0,1/160,0,0, 0,0,-1/256,0, 0,0,0,1)
     scene.program["eyeBrightnessSmooth"].value = (240, 240)
     for y in (64, 183):
         scene.program["cameraPosition"].value = (0, y, 0)
@@ -448,6 +512,8 @@ if __name__ == "__main__":
     check_end(context)
     check_hand_mask(context)
     check_taa(context)
+    check_ridge_shadows(context)
+    check_solar_highlights(context)
     check_atmosphere(context)
     check_water(context)
     check_entity_jitter(context)
