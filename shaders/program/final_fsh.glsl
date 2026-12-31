@@ -113,7 +113,7 @@ vec3 computeLensFlare(vec2 uv, vec2 res, AtmosphereParams atm) {
         vec2 cuv = depthSunUV + off * diskRadiusPx * texel;
         if (cuv.x > 0.002 && cuv.x < 0.998 && cuv.y > 0.002 && cuv.y < 0.998) {
             float d = texture(depthtex0, cuv).r;
-            float skyOpen = smoothstep(0.9990, 0.9998, d);
+            float skyOpen = step(0.999999, d);
             visSum += skyOpen * w;
             weightSum += w;
         }

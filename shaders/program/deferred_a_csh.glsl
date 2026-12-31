@@ -58,10 +58,10 @@ vec3 readPrevFaceIrrad(ivec3 vc, int face, bool writeToA) {
     return unpackVoxelRGB9E5(readPrevFacePacked(vc, face, writeToA));
 }
 
-void writeFacePacked(ivec3 vc, int face, uint packed, bool writeToA) {
+void writeFacePacked(ivec3 vc, int face, uint radianceBits, bool writeToA) {
     ivec3 fc = voxelFaceCoord(vc, face);
-    if (writeToA) imageStore(voxelFaceAImg, fc, uvec4(packed, 0u, 0u, 0u));
-    else          imageStore(voxelFaceBImg, fc, uvec4(packed, 0u, 0u, 0u));
+    if (writeToA) imageStore(voxelFaceAImg, fc, uvec4(radianceBits, 0u, 0u, 0u));
+    else          imageStore(voxelFaceBImg, fc, uvec4(radianceBits, 0u, 0u, 0u));
 }
 
 // The previous compute pass has finished writing macroCells. Share this

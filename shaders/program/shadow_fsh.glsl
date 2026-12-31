@@ -40,22 +40,13 @@ void main() {
         return;
     }
 
-    // Cast one partially occluding canopy per leaf block. A single tile-centre
-    // lookup preserves the tint for reflections without tracing the cutout holes.
-    if (blockId == 10004) {
-        vec3 leaf = textureLod(gtexture, midTexCoord, 2.0).rgb * glcolor.rgb;
-        const float coverage = 0.80;
-        outShadowColor0 = vec4(leaf, 1.0);
-        outShadowColor1 = vec4(encodeNormal(worldN), 1.0, 0.5 + 0.5 * coverage);
-        return;
-    }
-
-    // Retain cutout coverage for short plants and vines.
+    // Resolve cutouts before writing depth. A discarded leaf exposes the
+    // next caster along the ray, which may be a completely solid roof.
+    bool vegetation = blockId == 10002 || blockId == 10003 || blockId == 10004;
     vec2 dx = dFdx(texcoord), dy = dFdy(texcoord);
     vec4 texSample;
-    float coverage = 1.0;
 #if SHADOW_QUALITY > 0
-    if (blockId == 10002 || blockId == 10003) {
+    if (vegetation) {
         vec2 limit = max(tileHalfSize - 0.5 / vec2(textureSize(gtexture, 0)), vec2(0.0));
         vec2 lo = midTexCoord - limit, hi = midTexCoord + limit;
         vec2 u = 0.25 * (dx + dy), v = 0.25 * (dx - dy);
@@ -64,14 +55,13 @@ void main() {
         vec4 c = textureGrad(gtexture, clamp(texcoord + v, lo, hi), dx, dy);
         vec4 d = textureGrad(gtexture, clamp(texcoord - v, lo, hi), dx, dy);
         float sum = a.a + b.a + c.a + d.a;
-        coverage = sum * 0.25;
-        texSample = vec4((a.rgb*a.a + b.rgb*b.a + c.rgb*c.a + d.rgb*d.a) / max(sum, 1e-5), coverage);
+        texSample = vec4((a.rgb*a.a + b.rgb*b.a + c.rgb*c.a + d.rgb*d.a) / max(sum, 1e-5), sum * 0.25);
     } else
 #endif
     {
         texSample = textureGrad(gtexture, texcoord, dx, dy);
     }
-    if (texSample.a < 0.1) {
+    if (texSample.a < (vegetation ? 0.5 : 0.1)) {
         discard;
     }
 
@@ -85,7 +75,7 @@ void main() {
 
     vec3 rgb = texSample.rgb * glcolor.rgb;
     float alpha = texSample.a;
-    bool isOpaque = (blockId != 10006 && blockId != 10032 && blockId != 10005 && blockId != 10014 && alpha > 0.92);
+    bool isOpaque = vegetation || (blockId != 10006 && blockId != 10032 && blockId != 10005 && blockId != 10014 && alpha > 0.92);
     if (blockId == 10035) {
         // Tinted glass renders in the translucent shadow pass (shadowtex0),
         // but must block 100% of direct sunlight and volumetric shafts.
@@ -97,7 +87,7 @@ void main() {
     outShadowColor0 = vec4(rgb, isOpaque ? 1.0 : clamp(alpha, 0.16, 0.90));
     // Preserve depth, albedo and solidity for ordinary shadows and diffuse GI.
     // Reserve values below 0.5 for player rejection in the reflection pass.
-    float reflectable = entityId == ENTITY_PLAYER ? 0.0 : 0.5 + 0.5 * coverage;
+    float reflectable = entityId == ENTITY_PLAYER ? 0.0 : 1.0;
     outShadowColor1 = vec4(encodeNormal(worldN), isOpaque ? 1.0 : 0.25, reflectable);
 #endif
 }

@@ -464,7 +464,7 @@ vec3 computeEndVoidAurora(vec3 dir, float time, float eb) {
 // ------------------------------------------------------------------------------
 // Complete Atmospheric Sky Evaluation
 // ------------------------------------------------------------------------------
-vec3 computeSkyColor(vec3 worldDir, AtmosphereParams a, float time, int moonPhase, bool includeCelestials) {
+vec3 computeSkyColor(vec3 worldDir, AtmosphereParams a, float time, int moonPhase, bool includeCelestials, float diskVisibility) {
     vec3 dir = safeNormalize(worldDir);
 
 #ifdef DIMENSION_NETHER
@@ -739,7 +739,7 @@ vec3 computeSkyColor(vec3 worldDir, AtmosphereParams a, float time, int moonPhas
     vec3 mieCol = mix(vec3(1.0, 0.86, 0.62), vec3(1.0, 0.50, 0.18), a.sunsetFactor);
     float sunGlowMask = smoothstep(-0.14, 0.10, a.sunDir.y) * (1.0 - a.rainFactor * 0.82);
 
-    sky += mieCol * (mieWide + mieTight + mieSharp) * sunGlowMask * 0.68;
+    sky += mieCol * (mieWide + (mieTight + mieSharp) * diskVisibility) * sunGlowMask * 0.68;
 
     // Warm golden-rose horizon belt centered around sun azimuth during sunrise/sunset
     float sunsetAzimuth = safePow(saturate(sunDot * 0.5 + 0.5), 2.5);
@@ -754,7 +754,7 @@ vec3 computeSkyColor(vec3 worldDir, AtmosphereParams a, float time, int moonPhas
     // Moon atmospheric halo at night
     float moonHalo = (safePow(saturate(moonDot), 18.0) * 0.16 + safePow(saturate(moonDot), 140.0) * 0.55)
                    * smoothstep(-0.08, 0.12, a.moonDir.y) * (1.0 - a.rainFactor * 0.85);
-    sky += vec3(0.45, 0.65, 1.0) * moonHalo;
+    sky += vec3(0.45, 0.65, 1.0) * moonHalo * diskVisibility;
 
     // Celestial objects (only for sky pixels & reflections)
     if (includeCelestials) {
@@ -774,13 +774,13 @@ vec3 computeSkyColor(vec3 worldDir, AtmosphereParams a, float time, int moonPhas
             float horizMask = smoothstep(-0.03, 0.03, dir.y);
             float corona = exp(-max(sunAngle - sunRadius * 0.85, 0.0) * 20.0) * smoothstep(sunRadius * 6.5, sunRadius * 0.9, sunAngle);
             vec3 coronaCol = mix(vec3(1.0, 0.84, 0.56), vec3(1.0, 0.48, 0.16), a.sunsetFactor * 0.8);
-            sky += coronaCol * corona * 1.25 * clearSky * horizMask * a.sunVisibility;
+            sky += coronaCol * corona * 1.25 * clearSky * diskVisibility * horizMask * a.sunVisibility;
             if (sunAngle < sunRadius * 1.45) {
                 float disk = smoothstep(sunRadius * 1.08, sunRadius * 0.72, sunAngle);
                 float limb = sqrt(saturate(1.0 - sq(min(sunAngle / sunRadius, 1.0))));
                 vec3 sunDiskCol = mix(vec3(1.0, 0.76, 0.44), vec3(1.0, 0.98, 0.92), limb);
                 sunDiskCol = mix(sunDiskCol, vec3(1.0, 0.46, 0.16), a.sunsetFactor * 0.65);
-                sky += sunDiskCol * disk * 15.5 * clearSky * horizMask;
+                sky += sunDiskCol * disk * 15.5 * clearSky * diskVisibility * horizMask;
             }
         }
 
@@ -809,12 +809,16 @@ vec3 computeSkyColor(vec3 worldDir, AtmosphereParams a, float time, int moonPhas
             float earthshine = 0.09;
 
             vec3 moonCol = vec3(0.84, 0.90, 1.0) * mAlbedo * (lit + earthshine) * 4.5;
-            sky = mix(sky, sky * 0.15 + moonCol, mDisk * clearSky * smoothstep(-0.03, 0.03, dir.y));
+            sky = mix(sky, sky * 0.15 + moonCol, mDisk * clearSky * diskVisibility * smoothstep(-0.03, 0.03, dir.y));
         }
     }
 
     return max(sky, vec3(0.0));
 #endif
+}
+
+vec3 computeSkyColor(vec3 worldDir, AtmosphereParams a, float time, int moonPhase, bool includeCelestials) {
+    return computeSkyColor(worldDir, a, time, moonPhase, includeCelestials, 1.0);
 }
 
 #endif

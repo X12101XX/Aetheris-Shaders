@@ -89,5 +89,8 @@ void main() {
 #endif
 #endif
 
+#ifdef WRITE_PARTICLE_DEPTH
+    particleDepth = 1.0 / gl_FragCoord.w;
+#endif
     outColor = vec4(max(albedo * lighting + albedo * selfGlow, vec3(0.0)), tex.a);
 }

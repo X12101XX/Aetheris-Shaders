@@ -152,8 +152,8 @@ float leaf(vec2 p) {
 void main() {
     vec2 u = .25*(dFdx(local)+dFdy(local)), v = .25*(dFdx(local)-dFdy(local));
     float coverage = .25*(leaf(local+u)+leaf(local-u)+leaf(local+v)+leaf(local-v));
-    if (coverage == 0.) discard;
-    result = vec4(gl_FragCoord.z, 0., 1., 0.5 + 0.5*coverage);
+    if (coverage < .5) discard;
+    result = vec4(gl_FragCoord.z, 0., 1., 1.);
 }
 """)
     src = preprocess(str(ROOT / "lib/lighting/shadows.glsl"))
@@ -241,7 +241,7 @@ void main() {
 
 
 def check_leaf_coverage(ctx):
-    """Leaves use stable canopy coverage while smaller plants retain cutouts."""
+    """A hole in vegetation must reveal the depth of the next caster."""
     vert = VERTEX.replace("void main()", """
 uniform float phase, blockId;
 out vec2 texcoord, tileHalfSize, lmcoord;
@@ -263,19 +263,24 @@ void main()""").replace("gl_Position =", """
     atlas = ctx.texture((16,16), 4, (bytes([255]*4)*8 + bytes(4)*8)*16)
     atlas.filter = (moderngl.NEAREST, moderngl.NEAREST)
     atlas.use(0)
-    target = ctx.framebuffer([ctx.texture((16, 16), 4, dtype="f4") for _ in range(2)])
+    target = ctx.framebuffer([ctx.texture((16, 16), 4, dtype="f4") for _ in range(2)],
+                             depth_attachment=ctx.depth_texture((16, 16)))
     target.use()
-    for block, expected in ((10004, [.8]*3), (10002, [1., .5, 0.])):
+    ctx.enable(moderngl.DEPTH_TEST)
+    for block in (10002, 10003, 10004):
         prog["blockId"].value = block
-        coverage = []
-        for fraction in (0., .5, 1.):
-            prog["phase"].value = fraction/16
-            target.clear()
-            vao.render(vertices=3)
-            data = array("f", target.read(attachment=1,components=4,dtype="f4"))
-            coverage.append(max(0, 2*data[7*4+3]-1))
-        assert all(abs(a-b) < .001 for a, b in zip(coverage, expected)), coverage
-    print("canopy and plant cutout coverage: PASS")
+        for backing in (1., .75):
+            for fraction in (0., .5, 1.):
+                prog["phase"].value = fraction/16
+                target.clear(alpha=1. if backing < 1 else 0., depth=backing)
+                vao.render(vertices=3)
+                flags = array("f", target.read(attachment=1, components=4, dtype="f4"))[3::4]
+                depth = array("f", target.read(attachment=-1, components=1, dtype="f4"))
+                assert abs(depth[4]-.5) < 1e-5 and abs(depth[10]-backing) < 1e-5
+                for z, flag in zip(depth, flags):
+                    assert flag == float(z < 1.), (block, fraction, z, flag)
+    ctx.disable(moderngl.DEPTH_TEST)
+    print("vegetation cutouts over sky and solid roofs: PASS")
 
 
 def check_held_light(ctx):
@@ -448,7 +453,47 @@ void main() {
     vao.render(vertices=3)
     red, green, blue, glass = array("f", target.read(components=4, dtype="f4"))
     assert red > .9 and red > green > blue > .0 and glass == 1., "glass transmission changed"
-    print("glass transmission: PASS")
+    # A partially transparent object in front of a solid wall can overwrite
+    # shadowcolor1 but must never attenuate the opaque depth comparison.
+    textures[1].write(array("f", [.5])*256)
+    vao.render(vertices=3)
+    assert max(array("f", target.read(components=4, dtype="f4"))) < .001
+    print("glass transmission and solid backing on terrain and water: PASS")
+
+
+def check_grazing_plane(ctx):
+    # Same core pitch as 1024 at 160 blocks. A plane z = -20x is almost
+    # parallel to the light. The left half can also carry a raised blocker.
+    source = "#version 330\n" + preprocess(str(ROOT / "lib/lighting/shadows.glsl"))
+    prog = ctx.program(vertex_shader=VERTEX, fragment_shader=source + """
+uniform sampler2D shadow;
+out vec4 result;
+void main() {
+    mat4 sp = mat4(.1,0,0,0, 0,.1,0,0, 0,0,-1./256.,0, 0,0,0,1);
+    float x = (gl_FragCoord.x / 256. - 0.5) * 0.8;
+    vec3 p = vec3(x, 0, -20.*x);
+    float player, water;
+    result = vec4(sampleSurfaceShadow(shadow,shadow,shadow,shadow,p,
+        normalize(vec3(20,0,1)),mat4(1),sp,vec3(0),false,player,water),1);
+}
+""")
+    target = ctx.simple_framebuffer((256, 1), dtype="f4")
+    target.use()
+    vao = ctx.vertex_array(prog, [])
+    tex = ctx.texture((64, 64), 1, dtype="f4")
+    tex.use(0)
+    for blocker in (0, 2):
+        row = array("f", (0.5 + (20*(i+0.5-32)*0.2945*20/64 - (blocker if i < 32 else 0))/1024
+                          for i in range(64)))
+        tex.write(row*64)
+        vao.render(vertices=3)
+        edge = array("f", target.read(components=4, dtype="f4"))[::4]
+        if not blocker:
+            assert min(edge) > 0.999, ("grazing plane self-shadow", min(edge))
+        else:
+            assert edge[0] < .001 and edge[-1] > .999
+            assert max(abs(b-a) for a,b in zip(edge, edge[1:])) < .03, "single-texel step"
+    print("grazing receiver plane and continuous PCF edge: PASS")
 
 
 def check_projection(ctx):
@@ -483,6 +528,7 @@ void main() {
 def main():
     ctx = moderngl.create_standalone_context(backend="egl", require=330)
     check_projection(ctx)
+    check_grazing_plane(ctx)
     check_leaf_coverage(ctx)
     check_held_light(ctx)
     check_partial_voxels(ctx)

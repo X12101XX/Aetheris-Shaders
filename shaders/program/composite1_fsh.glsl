@@ -26,6 +26,7 @@ uniform sampler2D colortex3;
 uniform sampler2D depthtex0;
 #ifndef DIMENSION_NETHER
 uniform sampler2D shadowtex0;
+uniform sampler2D shadowtex1;
 uniform sampler2D shadowcolor0;
 #endif
 
@@ -174,7 +175,30 @@ vec3 shadowClipToScreen(vec3 shadowClipPos) {
     return distorted * 0.5 + 0.5;
 }
 
-// LOD-safe volumetric shadow visibility: terrain shadow map + stained glass + overhead cloud shadows
+// The forward scattering lobe can outlive the shadow map behind a ridge.
+// Cover the narrow aureole at any elevation and the wider glow at sunset.
+// Use opaque depth so glass in front of the camera does not hide shafts.
+float forwardSunVisibility(vec3 ray, AtmosphereParams atm) {
+    float inner = mix(0.88, 0.975, smoothstep(0.15, 0.36, atm.sunDir.y));
+    float forward = smoothstep(inner, 0.988, dot(ray, atm.sunDir));
+    if (forward <= 0.0 || sunPosition.z >= -0.01 || atm.sunDir.y < 0.0) return 1.0;
+    ivec2 size = textureSize(depthtex1, 0);
+    vec2 uv = viewToScreen(sunPosition, gbufferProjection).xy + rasterJitterUV(frameCounter, size);
+    vec2 edge = min(uv, 1.0 - uv);
+    forward *= smoothstep(0.0, 0.04, min(edge.x, edge.y));
+    if (forward <= 0.0) return 1.0;
+    vec2 radius = 0.020 * vec2(gbufferProjection[0][0], gbufferProjection[1][1]);
+    float blocked = 0.0;
+    for (int i = 0; i < 9; ++i) {
+        vec2 tap = uv + vogelDiskSample(i, 9, 0.35) * radius;
+        ivec2 pixel = clamp(ivec2(tap * vec2(size)), ivec2(0), size - 1);
+        if (texelFetch(depthtex1, pixel, 0).r < 0.99999) blocked += 1.0;
+    }
+    return 1.0 - forward * (blocked / 9.0);
+}
+
+// Volumetric samples have no receiver plane. Compare the same texel in
+// both maps before accepting transmission through the nearest glass/water.
 vec3 sampleVolumetricShadow(
     vec3 shadowClipPos,
     vec3 worldPos,
@@ -185,41 +209,27 @@ vec3 sampleVolumetricShadow(
     bool underwaterMode,
     bool checkClouds
 ) {
-    vec3 vis = vec3(1.0);
-    if (t < shadowDistance * 0.92) {
-        vec3 sc = shadowClipToScreen(shadowClipPos);
-        if (sc.x > 0.002 && sc.x < 0.998 && sc.y > 0.002 && sc.y < 0.998 && sc.z > 0.0001 && sc.z < 0.9999) {
-            float sd = textureLod(shadowtex0, sc.xy, 0.0).r;
-            if (sc.z > sd + 0.00030) {
-                vis = vec3(0.0);
-                if (underwaterMode) {
-                    vec4 scol = textureLod(shadowcolor0, sc.xy, 0.0);
-                    if (scol.a < 0.12) {
-                        vis = vec3(0.45, 0.88, 1.0);
-                    }
-#ifdef COLORED_SHADOWS
-                    else if (scol.a < 0.96) {
-                        vis = srgbToLinear(scol.rgb) * 1.32;
-                    }
-#endif
-                }
-#ifdef COLORED_SHADOWS
-                else {
-                    vec4 scol = textureLod(shadowcolor0, sc.xy, 0.0);
-                    if (scol.a >= 0.12 && scol.a < 0.96) {
-                        vis = srgbToLinear(scol.rgb) * 1.32;
-                    }
-                }
-#endif
-            }
-        }
-    }
+    float coverage = 1.0 - smoothstep(shadowDistance * 0.82, shadowDistance * 0.92, t);
+    if (coverage <= 0.0) return vec3(0.0);
+    vec3 sc = shadowClipToScreen(shadowClipPos);
+    if (any(lessThanEqual(sc, vec3(0.0))) || any(greaterThanEqual(sc, vec3(1.0)))) return vec3(0.0);
 
-    // Only evaluate fast cloud shadow when unoccluded by terrain (syncs godrays with moving clouds!)
+    ivec2 pixel = ivec2(sc.xy * vec2(textureSize(shadowtex0, 0)));
+    float z = sc.z - 0.25 * abs(shadowProjection[2][2]) * 0.012;
+    vec3 vis = vec3(1.0);
+    if (z > texelFetch(shadowtex0, pixel, 0).r) {
+        if (z > texelFetch(shadowtex1, pixel, 0).r) return vec3(0.0);
+        vec4 scol = texelFetch(shadowcolor0, pixel, 0);
+        vis = vec3(0.0);
+        if (underwaterMode && scol.a < 0.12) vis = vec3(0.45, 0.88, 1.0);
+#ifdef COLORED_SHADOWS
+        else if (scol.a >= 0.12 && scol.a < 0.96) vis = srgbToLinear(scol.rgb) * 1.32;
+#endif
+    }
     if (checkClouds && outdoorFactor > 0.05 && maxOf(vis) > 0.05) {
         vis *= getFastCloudShadow(worldPos, atm.lightDir, time, atm.rainFactor);
     }
-    return vis;
+    return vis * coverage;
 }
 
 // ------------------------------------------------------------------------------
@@ -274,7 +284,7 @@ void applyUnifiedVolumetricFog(
     mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
                                        float(shadowMapResolution));
     vec3 shadowClipOrigin = (shadowProjection * shadowView[3]).xyz;
-    vec3 shadowClipDir    = mat3(shadowProjection) * (mat3(shadowModelView) * rayDirWorld);
+    vec3 shadowClipDir    = mat3(shadowProjection) * (mat3(shadowView) * rayDirWorld);
 
     float cosTheta = dot(rayDirWorld, atm.lightDir);
     float miePhase = dualPhaseHG(cosTheta, 0.68, 0.14, 0.34);
@@ -410,14 +420,14 @@ void applyUnifiedVolumetricFog(
         float heightInt = integrateHeightFog(startRemY, rayDirWorld.y, remDist, 62.0, 0.017);
         float effOptDepth = baseExtinct * mix(0.46, 1.0, outdoorFactor) * (0.40 * remDist + 0.60 * heightInt);
         float remTrans = exp(-effOptDepth);
-        vec3 farTint = baseFogTint + atm.directColor * miePhase * (0.08 + 0.14 * atm.sunsetFactor) * outdoorFactor * (1.0 - atm.rainFactor * 0.7);
-        inScatter += transmittance * farTint * (1.0 - remTrans);
+        // No directional scattering beyond the last terrain shadow sample.
+        inScatter += transmittance * baseFogTint * (1.0 - remTrans);
         transmittance *= remTrans;
     }
 
     color = color * transmittance + inScatter;
 
-    // Seamless chunk render-distance edge dissolve into exact y=0 horizon sky (zero grey horizon seam!)
+    // Match the sky along this ray at the render boundary.
     float borderFog = smoothstep(far * 0.64, far * 0.95, maxDist);
     color = mix(color, baseFogTint, borderFog);
 #endif
@@ -449,7 +459,7 @@ vec3 computeVolumetricLight(
     mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
                                        float(shadowMapResolution));
     vec3 shadowClipOrigin = (shadowProjection * shadowView[3]).xyz;
-    vec3 shadowClipDir    = mat3(shadowProjection) * (mat3(shadowModelView) * rayDirWorld);
+    vec3 shadowClipDir    = mat3(shadowProjection) * (mat3(shadowView) * rayDirWorld);
 
     float eyeSky = float(eyeBrightnessSmooth.y) / 240.0;
     float outdoorFactor = smoothstep(0.05, 0.45, eyeSky);
@@ -666,6 +676,10 @@ void main() {
 #ifndef DIMENSION_NETHER
     vec3 fogGodrays = vec3(0.0);
     bool integratedVL = false;
+    float sunVis = (!isSky && !isHand && isEyeInWater == 0) ? forwardSunVisibility(worldDir, atm) : 1.0;
+    AtmosphereParams fogAtm = atm;
+    fogAtm.directColor *= sunVis;
+    fogAtm.skySunsetTint *= sunVis;
 #endif
 
     // --------------------------------------------------------------------------
@@ -689,18 +703,20 @@ void main() {
         } else {
             vec3 horizonFogCol = vec3(0.0);
             if (!isSky) {
-                // Dissolve distant terrain into the exact y=0 horizon.
+#ifdef DIMENSION_NETHER
                 vec3 horizonDir = safeNormalize(vec3(worldDir.x, 0.0, worldDir.z));
                 horizonFogCol = computeSkyColor(horizonDir, atm, frameTimeCounter, moonPhase, false);
-#ifdef DIMENSION_NETHER
                 vec3 exactSkyCol = computeSkyColor(worldDir, atm, frameTimeCounter, moonPhase, false);
                 applyNetherVolumetricAtmosphere(color, worldDir, dist, horizonFogCol, exactSkyCol, atm, dither);
+#else
+                // At altitude the render boundary is well below the horizon.
+                horizonFogCol = computeSkyColor(worldDir, fogAtm, frameTimeCounter, moonPhase, false, sunVis);
 #endif
             }
 #ifndef DIMENSION_NETHER
 #ifdef VOLUMETRIC_FOG
             if (FOG_DENSITY > 0.001) {
-                applyUnifiedVolumetricFog(color, fogGodrays, worldDir, dist, isSky, horizonFogCol, atm, dither);
+                applyUnifiedVolumetricFog(color, fogGodrays, worldDir, dist, isSky, horizonFogCol, fogAtm, dither);
                 integratedVL = true;
             }
 #else
@@ -717,7 +733,7 @@ void main() {
                 // Subtle directional solar Mie in-scattering gives analytical fog natural atmospheric glow
                 float cosSun = dot(worldDir, atm.lightDir);
                 float mieTint = phaseHG(cosSun, 0.62) * (0.14 + 0.24 * atm.sunsetFactor) * (1.0 - atm.rainFactor * 0.72) * caveFactor;
-                vec3 scatterCol = fogBaseCol + atm.directColor * mieTint + atm.skySunsetTint * 0.16 * caveFactor;
+                vec3 scatterCol = fogBaseCol + fogAtm.directColor * mieTint + fogAtm.skySunsetTint * 0.16 * caveFactor;
 
                 float heightInt = integrateHeightFog(cameraPosition.y, worldDir.y, dist, 62.0, 0.018);
                 float optDepth  = baseDensity * mix(0.45, 1.0, caveFactor) * (0.42 * dist + 0.58 * heightInt);
@@ -756,7 +772,7 @@ void main() {
         if (integratedVL) {
             color += fogGodrays;
         } else {
-            color += computeVolumetricLight(worldDir, dist, atm, dither);
+            color += computeVolumetricLight(worldDir, dist, fogAtm, dither);
         }
     }
 #endif
