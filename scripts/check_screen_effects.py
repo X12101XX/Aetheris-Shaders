@@ -504,6 +504,179 @@ def check_clouds(ctx):
     print("PASS soft cloud edges with warm twilight and cool moonlight")
 
 
+def check_fire_and_emissives(ctx):
+    # 1. Verify gbuffers_terrain keeps fire & soul fire albedo in [0, 1] with a
+    #    clear tip -> mid -> core gradient, and gives torches a thermal emission curve.
+    gbuf_raw = preprocess(str(ROOT / "gbuffers_terrain.fsh")).replace("compatibility", "core")
+    gbuf_raw = gbuf_raw.replace(
+        "layout(rgba8) writeonly uniform image3D voxelAlbedoImg;",
+        "layout(rgba8, binding=0) writeonly uniform image3D voxelAlbedoImg;",
+    ).replace(
+        "layout(rgba16f) writeonly uniform image3D voxelEmitImg;",
+        "layout(rgba16f, binding=1) writeonly uniform image3D voxelEmitImg;",
+    )
+    gbuf_vs = """#version 430 core
+    uniform float uMatId;
+    uniform float uFlameH;
+    out vec2 texcoord; out vec2 lmcoord; out vec3 vertTint; out float vanillaAO;
+    out vec3 viewNormal; out vec3 viewTangent; out float tangentSign;
+    out vec3 feetPosOut; flat out vec2 midTexCoord; out vec2 tileHalfSize;
+    flat out float vMatId; flat out vec3 vBlockCenterFeet;
+    void main() {
+        vec2 uv = vec2(gl_VertexID == 1 ? 2.0 : 0.0, gl_VertexID == 2 ? 2.0 : 0.0);
+        gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
+        midTexCoord = vec2(0.5);
+        tileHalfSize = vec2(0.25);
+        texcoord = vec2(0.5, 0.5 + (0.5 - uFlameH) * 0.5);
+        lmcoord = vec2(1.0, 1.0);
+        vertTint = vec3(1.0);
+        vanillaAO = 1.0;
+        viewNormal = vec3(0.0, 0.0, 1.0);
+        viewTangent = vec3(1.0, 0.0, 0.0);
+        tangentSign = 1.0;
+        feetPosOut = vec3(0.0, 0.0, -2.0);
+        vMatId = uMatId;
+        vBlockCenterFeet = feetPosOut;
+    }
+    """
+    gbuf_prog = ctx.program(vertex_shader=gbuf_vs, fragment_shader=gbuf_raw)
+    gbuf_fbo = ctx.framebuffer([ctx.texture((1, 1), 4, dtype="f4") for _ in range(4)])
+    img0 = ctx.texture3d((2, 2, 2), 4, bytes(2 * 2 * 2 * 4))
+    img1 = ctx.texture3d((2, 2, 2), 4, bytes(2 * 2 * 2 * 8), dtype="f2")
+    img0.bind_to_image(0, read=False, write=True)
+    img1.bind_to_image(1, read=False, write=True)
+    gtex = ctx.texture((1, 1), 4, dtype="f4")
+    ztex = ctx.texture((1, 1), 4, bytes(4))
+    gtex.use(0)
+    ztex.use(1)
+    gbuf_prog["gtexture"].value = 0
+    for nm in ("normals", "specular"):
+        if nm in gbuf_prog:
+            gbuf_prog[nm].value = 1
+    gbuf_prog["frameTimeCounter"].value = 5.0
+    gbuf_prog["alphaTestRef"].value = 0.1
+    gbuf_vao = ctx.vertex_array(gbuf_prog, [])
+
+    def eval_gbuf(mat_id, srgb, flame_h=0.5):
+        gtex.write(pack("4f", *srgb, 1.0))
+        gbuf_prog["uMatId"].value = float(mat_id)
+        gbuf_prog["uFlameH"].value = float(flame_h)
+        gbuf_fbo.use()
+        gbuf_vao.render(vertices=3)
+        alb = unpack("4f", gbuf_fbo.read(attachment=0, components=4, dtype="f4"))[:3]
+        pbr = unpack("4f", gbuf_fbo.read(attachment=3, components=4, dtype="f4"))
+        return alb, pbr
+
+    fire_tiers = [
+        eval_gbuf(18, (0.72, 0.17, 0.01), 0.85)[0],  # tip
+        eval_gbuf(18, (0.97, 0.55, 0.08), 0.48)[0],  # mid
+        eval_gbuf(18, (1.00, 0.96, 0.60), 0.10)[0],  # core
+    ]
+    soul_tiers = [
+        eval_gbuf(19, (0.06, 0.35, 0.47), 0.85)[0],
+        eval_gbuf(19, (0.18, 0.72, 0.82), 0.48)[0],
+        eval_gbuf(19, (0.82, 0.98, 1.00), 0.10)[0],
+    ]
+    for tier in fire_tiers + soul_tiers:
+        assert max(tier) <= 1.001, ("fire gbuffer albedo exceeds [0,1]", tier)
+    luma = lambda c: c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722
+    assert luma(fire_tiers[0]) < 0.20 < luma(fire_tiers[1]) < 0.58 < luma(fire_tiers[2]), fire_tiers
+    assert luma(soul_tiers[0]) < 0.25 < luma(soul_tiers[1]) < 0.65 < luma(soul_tiers[2]), soul_tiers
+
+    torch_wood = eval_gbuf(8, (0.55, 0.38, 0.18))
+    torch_rim  = eval_gbuf(8, (0.84, 0.38, 0.06))
+    torch_mid  = eval_gbuf(8, (0.98, 0.65, 0.12))
+    torch_core = eval_gbuf(8, (1.00, 1.00, 0.87))
+    assert torch_wood[1][3] < 0.05 < torch_rim[1][3] < 0.60 < torch_mid[1][3] < 0.85 < torch_core[1][3], (
+        torch_wood[1][3], torch_rim[1][3], torch_mid[1][3], torch_core[1][3]
+    )
+
+    # 2. Verify deferred6 -> composite3 -> final across Day, Cave, and Nether auto-exposures.
+    ae_buf = ctx.buffer(reserve=512)
+    ae_buf.bind_to_storage_buffer(0)
+
+    def set_ae(exp_val):
+        data = bytearray(512)
+        data[256:288] = pack("4f4I", exp_val, exp_val, -1.0, 0.0, 1, 1000, 0, 0)
+        ae_buf.write(bytes(data))
+
+    for world, exposures in (("", (0.80, 1.65, 2.05)), ("world-1/", (1.85,))):
+        def6 = Screen(ctx, world + "deferred6.fsh")
+        def6.output = ctx.framebuffer([ctx.texture((1, 1), 4, dtype="f4") for _ in range(4)])
+        def6.fill("depthtex0", 0.95)
+        def6.fill("colortex1", 0.5, 0.5, 0.5, 0.5)
+        def6.fill("colortex5", 1, 1, 1, 1)
+        if "colortex9" in def6.textures:
+            def6.fill("colortex9", 0, 0, 0, 0)
+        if "sunPosition" in def6.program:
+            def6.program["sunPosition"].value = (0, 0.14, -0.99)
+        if "shadowtex0" in def6.textures:
+            def6.fill("shadowtex0", 1)
+        if "shadowtex1" in def6.textures:
+            def6.fill("shadowtex1", 1)
+
+        bloom3 = Screen(ctx, world + "composite3.fsh")
+        fin = Screen(ctx, world + "final.fsh", {"VIGNETTE_STRENGTH": 0.0, "CAS_SHARPENING": 0.0})
+        if "depthtex0" in fin.textures:
+            fin.fill("depthtex0", 0.95)
+        if "colortex2" in fin.textures:
+            fin.fill("colortex2", 0)
+
+        def draw_screen(screen):
+            for name, tex in screen.textures.items():
+                tex.use(screen.program[name].value)
+            return screen.draw()
+
+        def shade(mat_id, alb, pbr=(0.1, 0.02, 0.0, 1.0), rt=(0.0, 0.0, 0.0)):
+            def6.fill("colortex0", *alb, 1.0)
+            def6.fill("colortex2", 1.0, 0.0, mat_id / 255.0, 1.0)
+            def6.fill("colortex3", *pbr)
+            def6.fill("colortex11", *rt, 0.0)
+            return unpack("4f", draw_screen(def6))[:3]
+
+        def present(hdr_rgb, exp_val):
+            set_ae(exp_val)
+            bloom3.fill("colortex0", *hdr_rgb, 1.0)
+            b_val = unpack("4f", draw_screen(bloom3))
+            fin.fill("colortex0", *hdr_rgb, 1.0)
+            fin.fill("colortex6", b_val[0], b_val[1], b_val[2], 1.0)
+            srgb = unpack("4f", draw_screen(fin))[:3]
+            return srgb, b_val
+
+        # Non-emissive grass must preserve 100% of RT colored irradiance from fire/torches.
+        grass_hdr = shade(0, (0.15, 0.28, 0.05), (0.1, 0.04, 0.18, 0.0), (12.0, 5.0, 1.0))
+        assert grass_hdr[0] >= (0.15 / 3.14159265) * 12.0 * 0.98, (world, grass_hdr)
+
+        fire_hdr = [shade(18, t) for t in fire_tiers]
+        soul_hdr = [shade(19, t) for t in soul_tiers]
+        torch_hdr = [
+            shade(8, torch_rim[0], torch_rim[1], (22.0, 12.0, 3.5)),
+            shade(8, torch_mid[0], torch_mid[1], (22.0, 12.0, 3.5)),
+            shade(8, torch_core[0], torch_core[1], (22.0, 12.0, 3.5)),
+        ]
+        for exp_val in exposures:
+            f_out = [present(h, exp_val) for h in fire_hdr]
+            s_out = [present(h, exp_val) for h in soul_hdr]
+            t_out = [present(h, exp_val) for h in torch_hdr]
+            # Fire tip stays crimson-orange, mid stays orange-gold, clear luma & chroma gradient.
+            assert f_out[0][0][0] - f_out[0][0][2] > 0.60, (world, exp_val, f_out[0][0])
+            assert f_out[1][0][0] - f_out[1][0][2] > 0.42, (world, exp_val, f_out[1][0])
+            assert luma(f_out[0][0]) + 0.22 < luma(f_out[2][0]), (world, exp_val, f_out)
+            # Soul fire tip/mid retain deep-blue to electric-cyan chroma.
+            assert s_out[0][0][2] - s_out[0][0][0] > 0.55, (world, exp_val, s_out[0][0])
+            assert s_out[1][0][2] - s_out[1][0][0] > 0.35, (world, exp_val, s_out[1][0])
+            # Torch rim stays vivid orange and distinct from golden mid & bright core even with self-RT.
+            assert t_out[0][0][0] - t_out[0][0][2] > 0.55, (world, exp_val, t_out[0][0])
+            assert t_out[1][0][0] - t_out[1][0][2] > 0.38, (world, exp_val, t_out[1][0])
+            assert luma(t_out[0][0]) + 0.20 < luma(t_out[2][0]), (world, exp_val, t_out)
+            # Soft bloom on fire/torch; ultraMask stays low on fire tips and strong on a solar disk.
+            assert f_out[0][1][0] < 0.15 and f_out[2][1][0] < 4.5, (world, exp_val, f_out)
+            _, sun_b = present((20.0, 16.0, 12.0), exp_val)
+            assert sun_b[0] > 2.5 and sun_b[3] > 0.9, (world, exp_val, sun_b)
+
+    print("PASS calibrated fire, soul fire and torch gradients across exposures with full RT light preserved")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     check_overlay(context)
@@ -519,3 +692,5 @@ if __name__ == "__main__":
     check_entity_jitter(context)
     check_wind(context)
     check_clouds(context)
+    check_fire_and_emissives(context)
+

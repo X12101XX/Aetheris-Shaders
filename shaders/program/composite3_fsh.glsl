@@ -41,17 +41,17 @@ vec4 extractBloom(vec2 uv, vec2 texel, float effExp) {
         energy = mix(luma, maxC, 0.42);
     }
 
-    float threshold = 1.08;
-    float knee = 0.50;
+    float threshold = 1.18;
+    float knee = 0.52;
     float soft = clamp(energy - threshold + knee, 0.0, 2.0 * knee);
     soft = (soft * soft) / max(4.0 * knee, 1e-4);
     float contrib = max(soft, energy - threshold) / max(energy, 1e-4);
     vec3 bloom = c * contrib;
 
-    float karis = 1.0 / (1.0 + max(luminance(bloom), maxOf(bloom) * 0.45) * 0.14);
-    bloom = min(bloom * karis, vec3(9.5));
+    float karis = 1.0 / (1.0 + max(luminance(bloom), maxOf(bloom) * 0.45) * 0.24);
+    bloom = min(bloom * karis, vec3(6.5));
 
-    float ultraMask = smoothstep(2.4, 8.0, energy) * clamp((energy - 2.0) * 0.11, 0.0, 1.35);
+    float ultraMask = smoothstep(3.4, 10.5, energy) * clamp((energy - 3.0) * 0.10, 0.0, 1.15);
     return vec4(bloom, ultraMask);
 }
 

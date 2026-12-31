@@ -112,7 +112,7 @@ void main() {
 #ifdef DIMENSION_END
         pbr = vec4(0.92, 0.08, 0.0, 1.0);
 #else
-        pbr = vec4(0.92, 0.08, 0.0, 0.46);
+        pbr = vec4(0.92, 0.08, 0.0, 0.85);
 #endif
     }
 

@@ -191,18 +191,20 @@ void main() {
     MaterialPBR mat = unpackMaterial(albedoLinear, pbrRaw, matId);
 
     // --------------------------------------------------------------------------
-    // 2B. Blazing Blackbody Plasma Fire, Soul Fire & Electric Plasma Lightning
+    // 2B. Calibrated Blackbody Plasma Fire, Soul Fire & Electric Plasma Lightning
     // --------------------------------------------------------------------------
     if (matId == MAT_FIRE || matId == MAT_SOUL_FIRE) {
+        vec3 shapedFire = safePow(max(mat.albedo, vec3(0.0)), vec3(1.12));
+        float coreHeat  = smoothstep(0.14, 0.86, luminance(mat.albedo));
+        float emScale   = 0.65 + 0.35 * EMISSIVE_INTENSITY;
 #ifdef FIRE_EFFECTS
-        float coreHeat = smoothstep(0.18, 1.15, luminance(mat.albedo));
-        float flamePulse = 0.90 + 0.14 * sin(frameTimeCounter * 14.5 + worldPos.x * 3.1 + worldPos.z * 2.7)
+        float flamePulse = 0.94 + 0.08 * sin(frameTimeCounter * 14.5 + worldPos.x * 3.1 + worldPos.z * 2.7)
                                        * cos(frameTimeCounter * 9.3 - worldPos.y * 4.2);
-        float fireGain = mix(4.0, 9.8, coreHeat) * flamePulse * EMISSIVE_INTENSITY;
-        vec3 fireRadiance = mat.albedo * fireGain;
+        float fireGain = mix(1.35, 3.65, safePow(coreHeat, 1.35)) * flamePulse * emScale;
 #else
-        vec3 fireRadiance = mat.albedo * (4.8 * EMISSIVE_INTENSITY);
+        float fireGain = mix(1.25, 3.10, safePow(coreHeat, 1.35)) * emScale;
 #endif
+        vec3 fireRadiance = shapedFire * fireGain;
         fireRadiance *= (1.0 - darknessFactor * 0.65);
         outHDRColor       = vec4(max(fireRadiance, vec3(0.0)), 1.0);
         outUpdatedNormals = normData;
@@ -474,28 +476,45 @@ void main() {
     // 6. Emissives, Night Vision & Darkness Effects
     // --------------------------------------------------------------------------
     vec3 emissiveLight = vec3(0.0);
+    float emScale = 0.65 + 0.35 * EMISSIVE_INTENSITY;
     if (mat.emission > 0.005) {
         if (isHand) {
-            emissiveLight = mat.albedo * (mat.emission * 2.2) * EMISSIVE_INTENSITY;
+            emissiveLight = mat.albedo * (mat.emission * 1.95) * emScale;
         } else if (mat.authored) {
             // The pack supplies both the emission mask and the colour.
-            emissiveLight = mat.albedo * (mat.emission * 10.6 * EMISSIVE_INTENSITY);
+            emissiveLight = mat.albedo * (mat.emission * 1.85 + sq(mat.emission) * 2.05) * emScale;
         } else if (matId == MAT_NETHER_VEINS) {
             float veinPulse = 0.78 + 0.22 * sin(frameTimeCounter * 1.85 + worldPos.y * 0.72 + worldPos.x * 0.34 + worldPos.z * 0.34);
             float vL = luminance(mat.albedo);
             vec3 veinTint = max(mix(vec3(vL), mat.albedo, 1.28), vec3(0.0));
-            emissiveLight = veinTint * (mat.emission * 3.25 * veinPulse) * EMISSIVE_INTENSITY;
+            emissiveLight = veinTint * (mat.emission * 2.65 * veinPulse) * emScale;
         } else {
-            vec3 emitTint = mat.albedo;
-            if (matId == MAT_EMISSIVE_WARM)       emitTint *= vec3(1.22, 0.94, 0.72);
-            else if (matId == MAT_EMISSIVE_COOL)  emitTint *= vec3(0.76, 1.15, 1.30);
-            else if (matId == MAT_EMISSIVE_MAGIC) emitTint *= vec3(1.18, 0.78, 1.44);
-            // Crisp spectral body + glowing white-hot tips for amethyst/lanterns/glowstone
-            emissiveLight = emitTint * (mat.emission * 4.4 + sq(mat.emission) * 6.2) * EMISSIVE_INTENSITY;
+            vec3 shapedEmit = safePow(max(mat.albedo, vec3(0.0)), vec3(1.12));
+            vec3 emitTint = shapedEmit;
+            if (matId == MAT_EMISSIVE_WARM)       emitTint *= vec3(1.18, 0.86, 0.50);
+            else if (matId == MAT_EMISSIVE_COOL)  emitTint *= vec3(0.72, 1.08, 1.24);
+            else if (matId == MAT_EMISSIVE_MAGIC) emitTint *= vec3(1.14, 0.78, 1.36);
+            // Calibrated spectral body + luminous core without blowing out into white under high auto-exposure
+            emissiveLight = emitTint * (mat.emission * 1.25 + sq(mat.emission) * 1.35) * emScale;
         }
     }
 
-    vec3 totalRadiance = directLight + ambientLight + rtBlockLight + emissiveLight;
+    // Emitter blocks sit inside their own voxel emitter cell; softly cap extreme
+    // self-irradiance on the emitter's own surface (frames, wood handles, crevices)
+    // and fade incident light on actively glowing texels so emission is not double-counted.
+    // Surrounding non-emissive terrain retains 100% of 3D voxel RT colored lighting.
+    vec3 effRTBlockLight = rtBlockLight;
+    if (!isHand && (matId == MAT_EMISSIVE_WARM || matId == MAT_EMISSIVE_COOL || matId == MAT_EMISSIVE_MAGIC)) {
+        float rtPeak = maxOf(effRTBlockLight);
+        if (rtPeak > 0.60) {
+            float compressedPeak = 0.60 + (rtPeak - 0.60) / (1.0 + (rtPeak - 0.60) * 1.35);
+            effRTBlockLight *= compressedPeak / rtPeak;
+        }
+    }
+    float selfEmitMask = (!isHand && mat.emission > 0.005) ? smoothstep(0.05, 0.55, mat.emission) : 0.0;
+    vec3 incidentLight = (directLight + ambientLight) * mix(1.0, 0.25, selfEmitMask)
+                       + effRTBlockLight * mix(1.0, 0.10, selfEmitMask);
+    vec3 totalRadiance = incidentLight + emissiveLight;
 
     if (isHand && mat.emission < 0.05) {
         totalRadiance = totalRadiance / (1.0 + maxOf(totalRadiance) * 0.42);

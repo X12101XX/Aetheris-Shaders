@@ -77,19 +77,21 @@ void main() {
                   + vec3(0.005);
 #endif
 
+    float emScale = 0.65 + 0.35 * EMISSIVE_INTENSITY;
 #ifdef FIRE_EFFECTS
-    float glowScale = 2.6;
+    float glowScale = 1.85;
 #else
-    float glowScale = 1.6;
+    float glowScale = 1.25;
 #endif
-    float selfGlow = smoothstep(0.40, 0.88, max(lum, maxC * 0.82)) * smoothstep(0.20, 0.65, sat) * EMISSIVE_INTENSITY * glowScale;
+    float glowMask = smoothstep(0.36, 0.90, lum) * smoothstep(0.20, 0.65, sat);
+    float selfGlow = glowMask * emScale * glowScale;
 #ifdef DIMENSION_NETHER
 #ifdef NETHER_BIOLUMINESCENCE
     float sporeSparkle = smoothstep(0.24, 0.68, maxC) * smoothstep(0.28, 0.70, sat) * (1.0 - isDarkSmoke);
-    selfGlow = max(selfGlow, sporeSparkle * EMISSIVE_INTENSITY * 1.85);
+    selfGlow = max(selfGlow, sporeSparkle * emScale * 1.65);
 #endif
 #endif
 
-    vec3 finalCol = albedo * lighting + albedo * selfGlow;
+    vec3 finalCol = albedo * lighting * mix(1.0, 0.35, glowMask) + albedo * selfGlow;
     outColor = vec4(max(finalCol, vec3(0.0)), tex.a);
 }

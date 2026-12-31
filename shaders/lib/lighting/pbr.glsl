@@ -141,14 +141,15 @@ vec4 generateAutoPBR(vec3 albedoSrgb, int matId) {
         return vec4(0.10, 0.02, 0.0, 1.0);
     }
 
-    // Smart selective emissives: use thermal/chroma energy so deep red-orange lava,
-    // magma, redstone, shroomlight & blue soul fire glow vividly while frames stay non-emissive
+    // Smart selective emissives: preserve a thermal/luminance emission gradient
+    // from saturated rims to bright hot cores while frames & wood stay non-emissive
     if (matId == MAT_EMISSIVE_WARM) {
         float warmEnergy = max(lum, albedoSrgb.r * 0.90 + albedoSrgb.g * 0.10);
         float warmDiff   = albedoSrgb.r - albedoSrgb.b;
-        float hotWarm    = smoothstep(0.50, 0.74, warmEnergy) * smoothstep(0.36, 0.62, warmDiff);
-        float whiteHot   = smoothstep(0.66, 0.88, lum);
-        emission = saturate(max(hotWarm * 0.96, whiteHot * 0.98) + hotWarm * whiteHot * 0.22);
+        float hotWarm    = smoothstep(0.50, 0.76, warmEnergy) * smoothstep(0.36, 0.64, warmDiff);
+        float yellowHot  = smoothstep(0.42, 0.88, lum);
+        float whiteHot   = smoothstep(0.78, 0.98, lum);
+        emission = saturate(max(hotWarm * mix(0.44, 0.80, yellowHot), whiteHot * 0.96) + hotWarm * whiteHot * 0.10);
         // Keep neutral gray iron lantern frames metallic while wood sticks & magma rock stay matte
         float ironFrame = (1.0 - emission) * smoothstep(0.22, 0.06, sat) * smoothstep(0.12, 0.38, lum);
         smoothness = mix(0.20, 0.64, ironFrame);
@@ -156,18 +157,20 @@ vec4 generateAutoPBR(vec3 albedoSrgb, int matId) {
     } else if (matId == MAT_EMISSIVE_COOL) {
         float coolEnergy = max(lum, max(albedoSrgb.b, albedoSrgb.g) * 0.88);
         float coolBias   = saturate((max(albedoSrgb.b, albedoSrgb.g) - albedoSrgb.r) * 1.65);
-        float coolFlame  = smoothstep(0.36, 0.64, coolEnergy) * smoothstep(0.18, 0.52, coolBias);
-        float whiteCool  = smoothstep(0.66, 0.88, lum);
-        emission = saturate(max(coolFlame * 0.96, whiteCool * 0.98) + coolFlame * whiteCool * 0.20);
+        float coolFlame  = smoothstep(0.36, 0.66, coolEnergy) * smoothstep(0.18, 0.54, coolBias);
+        float cyanHot    = smoothstep(0.38, 0.88, lum);
+        float whiteCool  = smoothstep(0.78, 0.98, lum);
+        emission = saturate(max(coolFlame * mix(0.46, 0.82, cyanHot), whiteCool * 0.96) + coolFlame * whiteCool * 0.10);
         float frameMask = (1.0 - emission) * smoothstep(0.12, 0.45, lum);
         smoothness = mix(0.25, 0.62, frameMask);
         f0 = mix(0.04, 0.78, frameMask * smoothstep(0.30, 0.08, sat));
     } else if (matId == MAT_EMISSIVE_MAGIC) {
         // Gate by chroma * maxC so dark obsidian body stays sleek & non-emissive while
         // crying obsidian tears, respawn anchor cores, end rods, chorus flowers & amethyst glow
-        float arcaneGlow = smoothstep(0.22, 0.54, chroma) * smoothstep(0.32, 0.62, maxC);
-        float brightCore = smoothstep(0.64, 0.88, lum);
-        emission = saturate(max(arcaneGlow * 0.92, brightCore * 0.96));
+        float arcaneGlow = smoothstep(0.22, 0.54, chroma) * smoothstep(0.32, 0.64, maxC);
+        float magicHot   = smoothstep(0.32, 0.84, lum);
+        float brightCore = smoothstep(0.64, 0.92, lum);
+        emission = saturate(max(arcaneGlow * mix(0.48, 0.84, magicHot), brightCore * 0.94));
         smoothness = mix(0.62, 0.82, emission);
         f0 = 0.07;
     } else if (matId == MAT_NETHER_VEINS) {

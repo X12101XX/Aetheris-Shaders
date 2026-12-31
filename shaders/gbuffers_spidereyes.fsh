@@ -23,8 +23,7 @@ void main() {
     vec3 lin = srgbToLinear(color.rgb);
     float l = luminance(lin);
     vec3 vivid = max(mix(vec3(l), lin, 1.38), vec3(0.0));
-    // Modest HDR boost only: deferred1's emissive curve (4.8x + 5.6x^2) already adds ~13x at emission 1.
-    // Keeping emission around 0.38 lands glowing eyes at ~3-4x HDR instead of ~58x white-out.
+    // Keep glowing mob eyes around ~3-4x HDR under deferred6's calibrated emissive curve.
     outAlbedo = vec4(vivid * 1.35, color.a);
-    outPBR    = vec4(0.15, 0.04, 0.0, 0.38);
+    outPBR    = vec4(0.15, 0.04, 0.0, 0.88);
 }

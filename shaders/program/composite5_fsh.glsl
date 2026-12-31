@@ -69,7 +69,7 @@ void main() {
     vec4 hi = bloomLevel(texcoord, level + 2);
     vec4 medBloom = mix(lo, mid, fract(lod));
     vec4 wideBloom = mix(mid, hi, fract(lod));
-    vec3 combined = tight.rgb * 0.36 + medBloom.rgb * 0.38 + wideBloom.rgb * 0.26;
+    vec3 combined = tight.rgb * 0.24 + medBloom.rgb * 0.44 + wideBloom.rgb * 0.32;
 
 #ifdef CINEMATIC_HALATION
     vec4 halo = mix(medBloom, wideBloom, 0.35);
