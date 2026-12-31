@@ -13,6 +13,7 @@
 #include "/lib/util/space.glsl"
 #include "/lib/atmosphere/sky.glsl"
 #include "/lib/lighting/pbr.glsl"
+#define VOXEL_USE_FACE_CACHE
 #include "/lib/lighting/voxel.glsl"
 #include "/lib/water/water.glsl"
 #ifndef DIMENSION_NETHER
@@ -31,6 +32,8 @@ uniform sampler3D voxelAlbedoTex;
 uniform sampler3D voxelEmitTex;
 uniform sampler3D voxelIrradATex;
 uniform sampler3D voxelIrradBTex;
+uniform usampler3D voxelFaceATex;
+uniform usampler3D voxelFaceBTex;
 
 #ifndef DIMENSION_NETHER
 uniform sampler2D shadowtex1;
@@ -157,12 +160,13 @@ void main() {
         // 2. 3D Voxel DDA Reflection (off-screen walls, geodes, torches, lava & Nether!)
         vec4 voxelRT = vec4(0.0);
 #ifdef RT_REFLECTIONS
-        vec3 originV = feetToVoxelPos(feetPos, cameraPosition) + worldGeoN * 0.12;
+        vec4 reflFirst;
+        vec3 originV = resolveVoxelRayOrigin(voxelAlbedoTex, feetPos, cameraPosition, worldGeoN, 0.12, reflFirst);
         if (inVoxelBounds(ivec3(floor(originV)))) {
             if ((frameCounter & 1) == 0) {
-                voxelRT = traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradATex, originV, worldRefl, 48, atm.lightDir, atm.directColor);
+                voxelRT = traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradATex, voxelFaceATex, originV, worldRefl, 48, atm.lightDir, atm.directColor);
             } else {
-                voxelRT = traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradBTex, originV, worldRefl, 48, atm.lightDir, atm.directColor);
+                voxelRT = traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradBTex, voxelFaceBTex, originV, worldRefl, 48, atm.lightDir, atm.directColor);
             }
         }
 #endif

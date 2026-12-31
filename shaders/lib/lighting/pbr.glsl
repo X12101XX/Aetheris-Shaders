@@ -320,12 +320,19 @@ float applySpecularAA(float roughness, vec3 worldNormal, float viewDist) {
 vec3 evaluateDirectPBR(
     MaterialPBR mat,
     vec3 N,
+    vec3 geoN,
     vec3 V,
     vec3 L,
     vec3 radiance,
-    vec3 shadowTransmittance
+    vec3 shadowTransmittance,
+    int matId
 ) {
-    float NdotL = max(dot(N, L), 0.0);
+    bool thinFoliage = (matId == MAT_LEAVES || matId == MAT_FOLIAGE);
+    float geoNdotL = dot(geoN, L);
+    // Prevent procedural/LabPBR bump normals from leaking direct sunlight onto
+    // geometrically back-facing solid walls or ceiling mortar seams.
+    float geoGate = thinFoliage ? 1.0 : smoothstep(0.0, 0.05, geoNdotL);
+    float NdotL = max(dot(N, L), 0.0) * geoGate;
     float NdotV = max(dot(N, V), 1e-4);
 
     vec3 F0 = computeF0(mat);
@@ -356,9 +363,17 @@ vec3 evaluateDirectPBR(
         float backScatter = safePow(saturate(dot(V, -L)), 3.2) * 0.85 + 0.25;
         float wrapLight   = saturate((-dot(N, L) + 0.65) / 1.65);
         vec3 sssTint      = mix(mat.albedo, sqrt(max(mat.albedo, vec3(0.001))) * vec3(1.05, 1.12, 0.85), 0.45);
-        // Soften shadow inside canopies so backlit foliage glows warmly
-        vec3 softShadow   = mix(shadowTransmittance, sqrt(max(shadowTransmittance, vec3(0.0))), 0.45);
-        direct += sssTint * radiance * softShadow * mat.sss * (backScatter * 0.55 + wrapLight * 0.28) * INV_PI;
+        if (thinFoliage) {
+            // Soften shadow inside canopies so backlit foliage glows warmly
+            vec3 softShadow = mix(shadowTransmittance, sqrt(max(shadowTransmittance, vec3(0.0))), 0.45);
+            direct += sssTint * radiance * softShadow * mat.sss * (backScatter * 0.55 + wrapLight * 0.28) * INV_PI;
+        } else {
+            // Solid snow/ice/slime blocks must remain strictly occluded in shadow
+            // and never light up on back-facing shaded faces.
+            float solidWrap = smoothstep(-0.08, 0.28, geoNdotL);
+            direct += sssTint * radiance * shadowTransmittance * mat.sss * solidWrap
+                    * (backScatter * 0.42 + wrapLight * 0.24) * INV_PI;
+        }
     }
 #endif
 

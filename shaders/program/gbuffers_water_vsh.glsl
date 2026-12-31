@@ -41,7 +41,7 @@ void main() {
     int matId;
     if (blockId == 10001)      matId = MAT_WATER;
     else if (blockId == 10005 || (blockId >= 10180 && blockId < 10200)) matId = MAT_ICE;
-    else if (blockId == 10006 || blockId == 10032) matId = MAT_GLASS;
+    else if (blockId == 10006 || blockId == 10032 || blockId == 10035) matId = MAT_GLASS;
     else if (blockId == 10014) matId = MAT_SLIME;
     else if (blockId == 10010 || blockId == 10016 || blockId == 10025) matId = MAT_EMISSIVE_MAGIC;
     else                       matId = MAT_GLASS;

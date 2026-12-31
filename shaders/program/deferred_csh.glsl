@@ -71,10 +71,39 @@ void main() {
 
     int idx = macroCellIndex(mc);
     if (wSum > 0.0001) {
+        vec3 centroidPos = posSum / wSum;
+        ivec3 centroidVC = ivec3(floor(centroidPos));
+        // If emitters wrap around a corner or split across a wall inside one
+        // 4x4x4 macro cell, their raw average can land inside a solid wall or
+        // inside an adjacent dark room. Snap to the nearest actual emitter
+        // voxel in this macro cell so shadow rays always terminate on a real
+        // light source.
+        if (count > 1.5 && (!inVoxelBounds(centroidVC) || texelFetch(voxelEmitTex, centroidVC, 0).a <= 0.005)) {
+            vec3 bestPos = centroidPos;
+            float bestDist2 = 1e20;
+            for (int z = 0; z < 4; z++) {
+                for (int y = 0; y < 4; y++) {
+                    for (int x = 0; x < 4; x++) {
+                        ivec3 vc = baseVC + ivec3(x, y, z);
+                        vec4 em = texelFetch(voxelEmitTex, vc, 0);
+                        if (em.a <= 0.005) continue;
+                        vec3 p = vec3(vc) + 0.5;
+                        if (isLavaCauldron(imageLoad(voxelAlbedoImg, vc).a)) p.y += 0.4375;
+                        vec3 d = p - centroidPos;
+                        float d2 = dot(d, d);
+                        if (d2 < bestDist2) {
+                            bestDist2 = d2;
+                            bestPos = p;
+                        }
+                    }
+                }
+            }
+            centroidPos = bestPos;
+        }
         int slot = atomicAdd(activeCount, 1);
         emitterTiles[tile].cells[slot] = idx;
         macroCells[idx].fluxAndWeight  = vec4(fluxSum, wSum);
-        macroCells[idx].centroidAndCnt = vec4(posSum / wSum, count);
+        macroCells[idx].centroidAndCnt = vec4(centroidPos, count);
     } else {
         macroCells[idx].fluxAndWeight  = vec4(0.0);
         macroCells[idx].centroidAndCnt = vec4(0.0);

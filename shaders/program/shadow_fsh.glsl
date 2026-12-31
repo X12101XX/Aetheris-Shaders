@@ -86,6 +86,13 @@ void main() {
     vec3 rgb = texSample.rgb * glcolor.rgb;
     float alpha = texSample.a;
     bool isOpaque = (blockId != 10006 && blockId != 10032 && blockId != 10005 && blockId != 10014 && alpha > 0.92);
+    if (blockId == 10035) {
+        // Tinted glass renders in the translucent shadow pass (shadowtex0),
+        // but must block 100% of direct sunlight and volumetric shafts.
+        outShadowColor0 = vec4(0.0, 0.0, 0.0, 1.0);
+        outShadowColor1 = vec4(encodeNormal(worldN), 1.0, 1.0);
+        return;
+    }
 
     outShadowColor0 = vec4(rgb, isOpaque ? 1.0 : clamp(alpha, 0.16, 0.90));
     // Preserve depth, albedo and solidity for ordinary shadows and diffuse GI.

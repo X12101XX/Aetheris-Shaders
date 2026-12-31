@@ -45,6 +45,15 @@ vec4 evaluateSVGFAtrous(sampler2D irradVarTex, int stepSize) {
             if (planeError > 3.0 * phiZ) continue;
             float ndot = saturate(dot(normal, decodeNormal(m.gb)));
             if (ndot < 0.85) continue;
+            // Prevent multi-pixel à-trous strides from jumping over a thin
+            // partition wall or pillar onto a coplanar floor/wall behind it.
+            if (stepSize >= 2) {
+                ivec2 midOffset = offset >> 1;
+                vec4 mMid = texelFetch(colortex10, pixel + midOffset, 0);
+                if (mMid.a <= 0.0) continue;
+                float midPlaneError = abs(planeSlope * (mMid.r - meta.r) + dot(pixelSlope, vec2(midOffset)) * mMid.r);
+                if (midPlaneError > 3.0 * phiZ || dot(normal, decodeNormal(mMid.gb)) < 0.85) continue;
+            }
 
             vec4 s = texelFetch(irradVarTex, p, 0);
             // A dark, low-variance centre must still accept noisy bright neighbours.

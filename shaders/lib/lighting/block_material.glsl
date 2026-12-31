@@ -21,7 +21,7 @@ int mapBlockToMatId(int id, float normalY, float midBlockY) {
     if (id == 10002 || id == 10003) return MAT_FOLIAGE;
     if (id == 10004) return MAT_LEAVES;
     if (id == 10005) return MAT_ICE;
-    if (id == 10006 || id == 10032) return MAT_GLASS;
+    if (id == 10006 || id == 10032 || id == 10035) return MAT_GLASS;
     if (id == 10007) return MAT_SNOW;
     if (id == 10008 || id == 10021 || id == 10027 || id == 10028) return MAT_EMISSIVE_WARM;
     if (id == 10009 || id == 10022 || id == 10023 || id == 10024 || id == 10029 || id == 10033) return MAT_EMISSIVE_COOL;

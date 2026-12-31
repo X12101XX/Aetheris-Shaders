@@ -35,6 +35,9 @@ class Grid:
             for binding, image in enumerate(("voxelIrradAImg", "voxelIrradBImg"), 2):
                 cache = cache.replace(f"layout(rgba16f) writeonly uniform image3D {image}",
                                       f"layout(rgba16f, binding={binding}) writeonly uniform image3D {image}")
+            for binding, image in enumerate(("voxelFaceAImg", "voxelFaceBImg"), 4):
+                cache = cache.replace(f"layout(r32ui) writeonly uniform uimage3D {image}",
+                                      f"layout(r32ui, binding={binding}) writeonly uniform uimage3D {image}")
             return ctx.compute_shader(cache)
 
         self.cache = irradiance_pass("deferred_a.csh")
@@ -50,6 +53,14 @@ class Grid:
                     shader[name].value = i
             if i >= 2:
                 tex.bind_to_image(i, read=False)
+        for i, name in enumerate(("voxelFaceATex", "voxelFaceBTex"), 5):
+            tex = ctx.texture3d((384, 256, 128), 1, dtype="u4")
+            tex.write(bytes(384 * 256 * 128 * 4))
+            self.textures[name] = tex
+            tex.use(i)
+            if name in self.cache:
+                self.cache[name].value = i
+            tex.bind_to_image(i - 1, read=False)
         self.textures["voxelAlbedoTex"].bind_to_image(1)
         self.cache["gbufferModelViewInverse"].write(pack("16f", *[int(i % 5 == 0) for i in range(16)]))
         self.cache["shadowModelView"].write(pack("16f", *[int(i % 5 == 0) for i in range(16)]))
@@ -74,17 +85,20 @@ class Grid:
             self.ctx.memory_barrier()
 
     def evaluate(self, code, n=1):
-        header = "#version 430 core\n#define VOXEL_USE_MACRO_SSBO\n"
+        header = "#version 430 core\n#define VOXEL_USE_MACRO_SSBO\n#define VOXEL_USE_FACE_CACHE\n"
         shader = self.ctx.compute_shader(header + source("lib/lighting/block_material.glsl") + source("lib/water/thickness.glsl") + """
 layout(local_size_x = 1) in;
 layout(std430, binding = 2) buffer Output { vec4 results[]; };
 uniform sampler3D alb, emit, cache;
+uniform usampler3D faceCache;
 void main() {
     int i = int(gl_GlobalInvocationID.x);
 """ + code + "\n}")
         for i, name in enumerate(("alb", "emit", "cache")):
             if name in shader:
                 shader[name].value = i
+        if "faceCache" in shader:
+            shader["faceCache"].value = 5
         out = self.ctx.buffer(reserve=16*n)
         out.bind_to_storage_buffer(2)
         shader.run(n)
@@ -105,7 +119,7 @@ def check_outer_lights(grid):
     vec3 p = vec3(0.5, 0.5, 0.5) + vec3(dist + 0.06, 0, 0);
     vec3 n = vec3(-1, 0, 0), localLight;
     float sky;
-    vec3 light = evaluateVoxelColoredLighting(alb, emit, cache, p, vec3(0), n, n,
+    vec3 light = evaluateVoxelColoredLighting(alb, emit, cache, faceCache, p, vec3(0), n, n,
         false, 0.0, vec3(0), vec3(0), vec3(0), vec3(0), 0, 0, 0, 0, vec2(i, 7), 5, sky, localLight);
     results[i] = vec4(light * (dist*dist + 1.2) / float(RT_COLORED_LIGHT_STRENGTH), dist);
 """, 165)
@@ -147,9 +161,9 @@ def check_sun_faces(grid):
     vec3 sun = normalize(vec3(1,1,0));
     bool sky;
     vec3 trans;
-    vec3 diffuse = traceVoxelHemisphereRay(alb, emit, cache, p, -n, 8, true, sun,
+    vec3 diffuse = traceVoxelHemisphereRay(alb, emit, cache, faceCache, p, -n, 8, true, sun,
         vec3(1), ivec3(abs(n)), vec4(0), sky, trans);
-    vec4 spec = traceVoxelReflectionRay(alb, emit, cache, p, -n, 8, sun, vec3(1));
+    vec4 spec = traceVoxelReflectionRay(alb, emit, cache, faceCache, p, -n, 8, sun, vec3(1));
     vec4 hit = texelFetch(cache, ivec3(64), 0);
     results[i] = vec4(diffuse.r, spec.r, hit.r, cachedOccupancy(hit.a));
 """, 4)
@@ -196,7 +210,7 @@ def check_dense_lights(grid):
     vec3 p = vec3(0.44, 0.5, 0.5), localLight;
     vec3 n = vec3(1, 0, 0);
     float sky;
-    vec3 light = evaluateVoxelColoredLighting(alb, emit, cache, p, vec3(0), n, n,
+    vec3 light = evaluateVoxelColoredLighting(alb, emit, cache, faceCache, p, vec3(0), n, n,
         false, 0.0, vec3(0), vec3(0), vec3(0), vec3(0), 0, 0, 0, 0, vec2(i / 64, i % 64), i, sky, localLight);
     results[i] = vec4(light / float(RT_COLORED_LIGHT_STRENGTH), 1);
 """, 4096)
@@ -272,7 +286,7 @@ def check_cauldron(grid):
     vec3 p = center - dir * 2.0;
     if (i == 2) p.y = 64.5; // side probe centred below the rim
     vec3 vis = traceVoxelShadowRay(alb, p, center, ivec3(64));
-    vec4 refl = traceVoxelReflectionRay(alb, emit, cache, p, dir, 8, vec3(0), vec3(0));
+    vec4 refl = traceVoxelReflectionRay(alb, emit, cache, faceCache, p, dir, 8, vec3(0), vec3(0));
     vec3 probe = sampleVoxelColoredProbe(emit, cache, p - 64.0, vec3(0));
     results[i] = vec4(vis.r, refl.r, probe.r, center.y);
 """, 3)
@@ -342,6 +356,71 @@ def check_fire_fallback(ctx):
     print("PASS stripped fire IDs, opaque lamp control and waterlogged sea pickle")
 
 
+def check_light_leaks(grid):
+    # 1) A 1-block-thick solid wall at x=64 with a bright emitter at x=66 must
+    # bounce light on its +X face while staying completely dark on its -X face,
+    # and must not bleed into an adjacent probe or a ray embedded in the wall.
+    wall = [(64, y, z) for y in range(61, 68) for z in range(61, 68)]
+    emitters = [(66, y, z) for y in range(62, 67) for z in range(62, 67)]
+    for pos in wall:
+        grid.block(pos, 0.85, rgb=(0.8, 0.8, 0.8))
+    for pos in emitters:
+        grid.block(pos, 1.0, rgb=(1.0, 0.5, 0.1), emission=(12.0, 6.0, 1.0, 1.0))
+    for frame in range(5):
+        grid.dispatch(frame)
+    values = grid.evaluate("""
+    bool sky;
+    vec3 trans;
+    if (i == 0) {
+        // Dark -X side looking at the 1-block wall
+        vec3 p = vec3(63.5, 64.5, 64.5);
+        vec3 diff = traceVoxelHemisphereRay(alb, emit, cache, faceCache, p, vec3(1,0,0), 8, true, vec3(0), vec3(0), ivec3(1,0,0), vec4(0), sky, trans);
+        vec4 spec = traceVoxelReflectionRay(alb, emit, cache, faceCache, p, vec3(1,0,0), 8, vec3(0), vec3(0));
+        vec3 probe = sampleVoxelColoredProbe(emit, cache, vec3(-0.08, 0.5, 0.5), vec3(0));
+        results[i] = vec4(diff.r, spec.r, probe.r, 0);
+    } else if (i == 1) {
+        // Seam pixel embedded inside the 1-block wall trying to reach the +X emitter
+        vec3 inside = vec3(64.02, 64.5, 64.5);
+        vec4 first = texelFetch(alb, ivec3(64), 0);
+        vec3 vis = traceVoxelShadowRay(alb, inside, vec3(66.5, 64.5, 64.5), ivec3(66, 64, 64));
+        vec3 diff = traceVoxelHemisphereRay(alb, emit, cache, faceCache, inside, vec3(1,0,0), 8, true, vec3(0), vec3(0), ivec3(0,1,0), first, sky, trans);
+        vec4 spec = traceVoxelReflectionRay(alb, emit, cache, faceCache, inside, vec3(1,0,0), 8, vec3(0), vec3(0));
+        results[i] = vec4(vis.r, diff.r, spec.r, 0);
+    } else {
+        // Lit +X face of the 1-block wall (viewed from air at x=65.5) must retain bounce
+        vec3 p = vec3(65.5, 64.5, 64.5);
+        vec3 diff = traceVoxelHemisphereRay(alb, emit, cache, faceCache, p, vec3(-1,0,0), 8, true, vec3(0), vec3(0), ivec3(1,0,0), vec4(0), sky, trans);
+        vec4 tinted, em;
+        classifyVoxelBlock(10035, 0.0, vec3(0.2), vec3(0.2), tinted, em);
+        results[i] = vec4(diff.r, tinted.a, em.a, 0);
+    }
+""", 3)
+    assert max(values[0][:3]) == 0, ("1-block wall leaked to dark side or probe", values[0])
+    assert max(values[1][:3]) == 0, ("embedded solid start cell leaked through wall", values[1])
+    assert values[2][0] > 0.05 and isclose(values[2][1], 0.85, abs_tol=1e-4) and values[2][2] == 0, values[2]
+    for pos in wall + emitters:
+        grid.block(pos, 0)
+
+    # 2) L-corner macro-cell centroid must snap to an actual emitter outside the walls,
+    # never landing inside the dark corner room.
+    l_wall = [(65, 65, 65), (65, 66, 65), (66, 65, 65), (65, 65, 66), (66, 65, 66), (65, 66, 66)]
+    l_emit = [(64, 66, 66), (66, 64, 66)]
+    for pos in l_wall:
+        grid.block(pos, 0.85)
+    for pos in l_emit:
+        grid.block(pos, 1.0, emission=(12.0, 6.0, 1.0, 1.0))
+    grid.dispatch(0)
+    cpos = grid.evaluate("""
+    vec3 c = macroCells[macroCellIndex(ivec3(16))].centroidAndCnt.xyz;
+    float e = texelFetch(emit, ivec3(floor(c)), 0).a;
+    results[i] = vec4(c, e);
+""", 1)[0]
+    assert cpos[3] > 0.5, ("macro centroid landed outside an emitter", cpos)
+    for pos in l_wall + l_emit:
+        grid.block(pos, 0)
+    print("PASS 1-block wall face isolation, embedded seam guard, tinted glass and L-corner macro snap")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     scene = Grid(context)
@@ -353,4 +432,5 @@ if __name__ == "__main__":
     check_waterlogged_arms(scene)
     check_cauldron(scene)
     check_cache_emitters(scene)
+    check_light_leaks(scene)
     check_fire_fallback(context)

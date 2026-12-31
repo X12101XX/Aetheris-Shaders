@@ -193,6 +193,11 @@ void classifyVoxelBlock(
         outAlbedoOcc = vec4(0.96, 0.98, 1.0, 0.26);
         return;
     }
+    // Tinted glass is visually translucent but blocks 100% of light.
+    if (blockId == 10035) {
+        outAlbedoOcc = vec4(safeAlb, 0.85);
+        return;
+    }
     // Stained Glass (transmits colored rays!)
     if (blockId == 10006) {
         vec3 glassTint = max(vividEmitterHue(safeAlb, 1.45), vec3(0.08));
@@ -489,11 +494,17 @@ vec3 traceVoxelShadowRay(
 
     vec3 trans = vec3(1.0);
     // A ray can start in the open half of a stair, or inside a pane
-    // touching the receiver. Test the initial cell exactly once.
+    // touching the receiver. Never let a ray embedded in a full solid wall
+    // escape out the opposite face into another room.
     if (inVoxelBounds(vc)) {
         vec4 first = texelFetch(voxelAlbedoTex, vc, 0);
-        if (partialVoxel(first.a) && hitsVoxelShape(first, originV - vec3(vc), vec3(stepDir) * invDir, maxDist))
-            return vec3(0.0);
+        if (first.a >= 0.72) {
+            if (!partialVoxel(first.a)) {
+                return (vc == targetVC && first.a > 0.99) ? trans : vec3(0.0);
+            }
+            if (hitsVoxelShape(first, originV - vec3(vc), vec3(stepDir) * invDir, maxDist))
+                return vec3(0.0);
+        }
         if (vc == targetVC) return trans;
         if (first.a >= 0.20 && first.a < 0.42) trans *= glassTransmission(first.rgb);
         else if (first.a > 0.10 && first.a < 0.20) trans *= vec3(0.88, 0.95, 0.99);
@@ -626,18 +637,89 @@ vec3 localEmitterLight(sampler3D albedoTex, sampler3D emitTex, vec3 origin, vec3
 // RGBA16F stores integers through 2048 exactly. A surface tag packs its
 // occupancy byte and three visibility bits (one light-facing side per axis).
 // Negative tags still identify emitters. Never feed directional sunlight
-// back into the isotropic, temporally accumulated RGB bounce.
+// back into the temporally accumulated RGB bounce.
 float cachedOccupancy(float tag) {
     return tag < 0.0 ? tag : mod(tag, 256.0) / 255.0;
 }
 
-vec3 voxelSurfaceRadiance(vec4 cached, vec3 albedo, ivec3 face,
+// Per-face directional HDR cache (384x256x128 r32ui, RGB9E5) keeps opposite
+// faces of 1-block-thick walls, floors and ceilings completely isolated.
+int voxelFaceIndex(ivec3 face) {
+    if (face.x != 0) return face.x > 0 ? 0 : 1;
+    if (face.y != 0) return face.y > 0 ? 2 : 3;
+    return face.z >= 0 ? 4 : 5;
+}
+
+ivec3 voxelFaceCoord(ivec3 vc, int face) {
+    return ivec3(vc.x * 3 + (face % 3), vc.y * 2 + (face / 3), vc.z);
+}
+
+uint packVoxelRGB9E5(vec3 rgb) {
+    vec3 c = clamp(max(rgb, vec3(0.0)), vec3(0.0), vec3(65000.0));
+    float maxC = max(c.r, max(c.g, c.b));
+    if (maxC < 1e-6) return 0u;
+    int expShared = clamp(int(floor(log2(maxC))) + 16, 0, 31);
+    float denom = exp2(float(expShared - 24));
+    if (maxC / denom >= 511.5 && expShared < 31) {
+        expShared += 1;
+        denom *= 2.0;
+    }
+    uvec3 m = min(uvec3(round(c / denom)), uvec3(511u));
+    return m.r | (m.g << 9u) | (m.b << 18u) | (uint(expShared) << 27u);
+}
+
+vec3 unpackVoxelRGB9E5(uint p) {
+    if (p == 0u) return vec3(0.0);
+    int expShared = int(p >> 27u);
+    float scale = exp2(float(expShared - 24));
+    vec3 m = vec3(p & 511u, (p >> 9u) & 511u, (p >> 18u) & 511u);
+    return m * scale;
+}
+
+// Recover a valid voxel ray origin when depth precision or a 90-degree corner
+// seam places vPos + worldGeoN * baseOffset inside an adjacent solid wall.
+// Stepping toward the camera always moves into the visible room.
+vec3 resolveVoxelRayOrigin(
+    sampler3D voxelAlbedoTex,
+    vec3 feetPos,
+    vec3 camPos,
+    vec3 worldGeoN,
+    float baseOffset,
+    out vec4 outFirst
+) {
+    vec3 vPos = feetToVoxelPos(feetPos, camPos);
+    vec3 originV = vPos + worldGeoN * baseOffset;
+    ivec3 vc = ivec3(floor(originV));
+    outFirst = inVoxelBounds(vc) ? texelFetch(voxelAlbedoTex, vc, 0) : vec4(0.0);
+    if (outFirst.a < 0.72 || partialVoxel(outFirst.a)) return originV;
+
+    vec3 toCam = safeNormalize(-feetPos);
+    const vec2 tries[4] = vec2[4](
+        vec2(0.06, 0.08),
+        vec2(0.18, 0.00),
+        vec2(0.10, 0.16),
+        vec2(0.18, 0.18)
+    );
+    for (int i = 0; i < 4; ++i) {
+        vec3 cand = vPos + worldGeoN * tries[i].x + toCam * tries[i].y;
+        ivec3 cvc = ivec3(floor(cand));
+        if (!inVoxelBounds(cvc)) continue;
+        vec4 cell = texelFetch(voxelAlbedoTex, cvc, 0);
+        if (cell.a < 0.72 || partialVoxel(cell.a)) {
+            outFirst = cell;
+            return cand;
+        }
+    }
+    return originV;
+}
+
+vec3 voxelSurfaceRadiance(vec3 bounceRGB, float tag, vec3 albedo, ivec3 face,
                           vec3 lightDir, vec3 directColor) {
-    vec3 light = max(cached.rgb, vec3(0.0));
+    vec3 light = max(bounceRGB, vec3(0.0));
 #ifdef RT_GI
 #ifndef DIMENSION_NETHER
     int axis = face.x != 0 ? 1 : (face.y != 0 ? 2 : 4);
-    if (cached.a >= 256.0 && ((int(cached.a) >> 8) & axis) != 0) {
+    if (tag >= 256.0 && ((int(tag) >> 8) & axis) != 0) {
         float cosine = max(dot(vec3(face), lightDir), 0.0);
         light += min(albedo, vec3(0.8)) * directColor * cosine
                * (0.55 * INV_PI * float(RT_BOUNCE_STRENGTH) * 2.2);
@@ -645,6 +727,11 @@ vec3 voxelSurfaceRadiance(vec4 cached, vec3 albedo, ivec3 face,
 #endif
 #endif
     return light;
+}
+
+vec3 voxelSurfaceRadiance(vec4 cached, vec3 albedo, ivec3 face,
+                          vec3 lightDir, vec3 directColor) {
+    return voxelSurfaceRadiance(cached.rgb, cached.a, albedo, face, lightDir, directColor);
 }
 
 // ------------------------------------------------------------------------------
@@ -655,6 +742,9 @@ vec3 traceVoxelHemisphereRay(
     sampler3D voxelAlbedoTex,
     sampler3D voxelEmitTex,
     sampler3D voxelIrradTex,
+#ifdef VOXEL_USE_FACE_CACHE
+    usampler3D voxelFaceTex,
+#endif
     vec3 originV,
     vec3 dir,
     int maxSteps,
@@ -670,6 +760,10 @@ vec3 traceVoxelHemisphereRay(
 
     ivec3 vc = ivec3(floor(originV));
     // Starting-cell emission is evaluated once by the caller.
+    // Never let a ray embedded in a full solid wall escape out the far face.
+    if (first.a >= 0.72 && !partialVoxel(first.a)) {
+        return vec3(0.0);
+    }
 
     ivec3 stepDir = ivec3(
         dir.x >= 0.0 ? 1 : -1,
@@ -732,10 +826,16 @@ vec3 traceVoxelHemisphereRay(
         }
 
         if (occ >= 0.72) {
-            // Opaque surface hit: gather multi-bounce cached radiance and terminate
+            // Opaque surface hit: gather multi-bounce cached radiance for THIS face only
             if (useBounceCache) {
-                vec3 bounce = voxelSurfaceRadiance(texelFetch(voxelIrradTex, vc, 0), vox.rgb,
-                                                   previous - vc, lightDir, directColor);
+                ivec3 hitFace = previous - vc;
+                vec4 cached = texelFetch(voxelIrradTex, vc, 0);
+#ifdef VOXEL_USE_FACE_CACHE
+                vec3 faceRGB = unpackVoxelRGB9E5(texelFetch(voxelFaceTex, voxelFaceCoord(vc, voxelFaceIndex(hitFace)), 0).r);
+                vec3 bounce = voxelSurfaceRadiance(faceRGB, cached.a, vox.rgb, hitFace, lightDir, directColor);
+#else
+                vec3 bounce = voxelSurfaceRadiance(cached, vox.rgb, hitFace, lightDir, directColor);
+#endif
                 radiance += bounce * throughput;
             }
             return radiance;
@@ -746,7 +846,12 @@ vec3 traceVoxelHemisphereRay(
             throughput *= vec3(0.88, 0.95, 0.99);
         } else if (occ >= 0.48 && occ < 0.65) {
             if (useBounceCache) {
+#ifdef VOXEL_USE_FACE_CACHE
+                vec3 leafRGB = unpackVoxelRGB9E5(texelFetch(voxelFaceTex, voxelFaceCoord(vc, voxelFaceIndex(previous - vc)), 0).r);
+                radiance += leafRGB * throughput * 0.28;
+#else
                 radiance += max(texelFetch(voxelIrradTex, vc, 0).rgb, vec3(0.0)) * throughput * 0.28;
+#endif
             }
             throughput *= mix(vec3(0.50), clamp(vox.rgb * 1.15, vec3(0.22), vec3(0.80)), 0.55);
             if (maxOf(throughput) < 0.02) return radiance;
@@ -765,12 +870,19 @@ vec4 traceVoxelReflectionRay(
     sampler3D voxelAlbedoTex,
     sampler3D voxelEmitTex,
     sampler3D voxelIrradTex,
+#ifdef VOXEL_USE_FACE_CACHE
+    usampler3D voxelFaceTex,
+#endif
     vec3 originV,
     vec3 dir,
     int maxSteps,
     vec3 lightDir, vec3 directColor
 ) {
     ivec3 vc = ivec3(floor(originV));
+    if (!inVoxelBounds(vc)) return vec4(0.0);
+    vec4 first = texelFetch(voxelAlbedoTex, vc, 0);
+    if (first.a >= 0.72 && !partialVoxel(first.a)) return vec4(0.0);
+
     ivec3 stepDir = ivec3(
         dir.x >= 0.0 ? 1 : -1,
         dir.y >= 0.0 ? 1 : -1,
@@ -787,9 +899,18 @@ vec4 traceVoxelReflectionRay(
         ((dir.z >= 0.0 ? float(vc.z + 1) - originV.z : originV.z - float(vc.z))) * invDir.z
     );
 
-    vec4 first = texelFetch(voxelAlbedoTex, vc, 0);
-    if (partialVoxel(first.a) && hitsVoxelShape(first, originV - vec3(vc), vec3(stepDir) * invDir, 256.0))
+    if (partialVoxel(first.a) && hitsVoxelShape(first, originV - vec3(vc), vec3(stepDir) * invDir, 256.0)) {
+#ifdef VOXEL_USE_FACE_CACHE
+        vec3 ad = abs(dir);
+        ivec3 hitFace = ad.y >= max(ad.x, ad.z) ? ivec3(0, dir.y > 0.0 ? -1 : 1, 0)
+                      : ad.x >= ad.z ? ivec3(dir.x > 0.0 ? -1 : 1, 0, 0)
+                      : ivec3(0, 0, dir.z > 0.0 ? -1 : 1);
+        vec3 faceRGB = unpackVoxelRGB9E5(texelFetch(voxelFaceTex, voxelFaceCoord(vc, voxelFaceIndex(hitFace)), 0).r);
+        return vec4(faceRGB, 1.0);
+#else
         return vec4(max(texelFetch(voxelIrradTex, vc, 0).rgb, vec3(0.0)), 1.0);
+#endif
+    }
     vec3 throughput = vec3(1.0);
     for (int i = 0; i < maxSteps; i++) {
         ivec3 previous = vc;
@@ -811,8 +932,14 @@ vec4 traceVoxelReflectionRay(
         }
 
         if (occ >= 0.72) {
-            vec3 rad = voxelSurfaceRadiance(texelFetch(voxelIrradTex, vc, 0), vox.rgb,
-                                             previous - vc, lightDir, directColor) * 1.15;
+            ivec3 hitFace = previous - vc;
+            vec4 cached = texelFetch(voxelIrradTex, vc, 0);
+#ifdef VOXEL_USE_FACE_CACHE
+            vec3 faceRGB = unpackVoxelRGB9E5(texelFetch(voxelFaceTex, voxelFaceCoord(vc, voxelFaceIndex(hitFace)), 0).r);
+            vec3 rad = voxelSurfaceRadiance(faceRGB, cached.a, vox.rgb, hitFace, lightDir, directColor) * 1.15;
+#else
+            vec3 rad = voxelSurfaceRadiance(cached, vox.rgb, hitFace, lightDir, directColor) * 1.15;
+#endif
             return vec4(clamp(rad * throughput, vec3(0.0), vec3(18.0)), conf);
         } else if (occ >= 0.20 && occ < 0.42) {
             throughput *= mix(vec3(1.0), clamp(vox.rgb * 1.35, vec3(0.08), vec3(0.95)), 0.65);
@@ -824,35 +951,91 @@ vec4 traceVoxelReflectionRay(
 // ------------------------------------------------------------------------------
 // Fast 3D Voxel Colored Probe (Water, Glass, Ice, Particles & First-Person Hand)
 // ------------------------------------------------------------------------------
+bool isSolidProbeBlocker(float tag) {
+    return tag >= 0.0 && cachedOccupancy(tag) >= 0.72;
+}
+
 vec3 sampleVoxelColoredProbe(
     sampler3D voxelEmitTex,
     sampler3D voxelIrradTex,
     vec3 feetPos,
     vec3 camPos
 ) {
-    // Interpolate at voxel centres. The old 7-cell cross snapped all
-    // weights at once at each block boundary, especially visible on water.
-    vec3 p = feetToVoxelPos(feetPos, camPos) - 0.5;
+    // Interpolate at voxel centres while rejecting solid wall cells and
+    // diagonal corners behind solid walls so translucent surfaces & hand
+    // never bleed light from emitters on the other side of a 1-block wall.
+    vec3 vPos = feetToVoxelPos(feetPos, camPos);
+    vec3 p = vPos - 0.5;
     ivec3 base = ivec3(floor(p));
     if (!inVoxelBounds(base) || !inVoxelBounds(base + 1)) return vec3(0.0);
     vec3 f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
-    vec3 accum = vec3(0.0);
+
+    vec4 corners[8];
     for (int i = 0; i < 8; ++i) {
         ivec3 corner = (ivec3(i) >> ivec3(0, 1, 2)) & 1;
-        vec3 w = mix(1.0 - f, f, vec3(corner));
-        vec4 cached = texelFetch(voxelIrradTex, base + corner, 0);
+        corners[i] = texelFetch(voxelIrradTex, base + corner, 0);
+    }
+
+    ivec3 home = clamp(ivec3(floor(vPos)) - base, ivec3(0), ivec3(1));
+    int homeIdx = home.x | (home.y << 1) | (home.z << 2);
+    if (isSolidProbeBlocker(corners[homeIdx].a)) {
+        float bestW = -1.0;
+        for (int i = 0; i < 8; ++i) {
+            if (isSolidProbeBlocker(corners[i].a)) continue;
+            ivec3 c = (ivec3(i) >> ivec3(0, 1, 2)) & 1;
+            vec3 wv = mix(1.0 - f, f, vec3(c));
+            float w = wv.x * wv.y * wv.z;
+            if (w > bestW) {
+                bestW = w;
+                home = c;
+                homeIdx = i;
+            }
+        }
+        if (bestW < 0.0) return vec3(0.0);
+    }
+
+    vec3 probeAccum = vec3(0.0);
+    float validWeight = 0.0;
+    vec3 emitAccum = vec3(0.0);
+    for (int i = 0; i < 8; ++i) {
+        ivec3 corner = (ivec3(i) >> ivec3(0, 1, 2)) & 1;
+        ivec3 diff = abs(corner - home);
+        int dist = diff.x + diff.y + diff.z;
+        bool connected = true;
+        if (dist == 2) {
+            int m1 = diff.x != 0 ? (homeIdx ^ 1) : (homeIdx ^ 2);
+            int m2 = diff.z != 0 ? (homeIdx ^ 4) : (homeIdx ^ 2);
+            connected = !isSolidProbeBlocker(corners[m1].a) || !isSolidProbeBlocker(corners[m2].a);
+        } else if (dist == 3) {
+            int mx = homeIdx ^ 1;
+            int my = homeIdx ^ 2;
+            int mz = homeIdx ^ 4;
+            bool openX = !isSolidProbeBlocker(corners[mx].a)
+                      && (!isSolidProbeBlocker(corners[mx ^ 2].a) || !isSolidProbeBlocker(corners[mx ^ 4].a));
+            bool openY = !isSolidProbeBlocker(corners[my].a)
+                      && (!isSolidProbeBlocker(corners[my ^ 1].a) || !isSolidProbeBlocker(corners[my ^ 4].a));
+            bool openZ = !isSolidProbeBlocker(corners[mz].a)
+                      && (!isSolidProbeBlocker(corners[mz ^ 1].a) || !isSolidProbeBlocker(corners[mz ^ 2].a));
+            connected = openX || openY || openZ;
+        }
+        if (!connected) continue;
+
+        vec4 cached = corners[i];
+        vec3 wv = mix(1.0 - f, f, vec3(corner));
+        float w = wv.x * wv.y * wv.z;
         if (cached.a < 0.0) {
-            // Negative cache alpha marks an emitter. Use a radial footprint
-            // for its direct light, without counting cached emission again.
             vec3 d = p - vec3(base + corner);
             float falloff = sq(saturate(1.0 - dot(d, d)));
             vec4 em = texelFetch(voxelEmitTex, base + corner, 0);
-            accum += em.rgb * (0.20 * em.a * falloff);
-        } else {
-            accum += max(cached.rgb, vec3(0.0)) * (w.x * w.y * w.z);
+            emitAccum += em.rgb * (0.20 * em.a * falloff);
+            validWeight += w;
+        } else if (cachedOccupancy(cached.a) < 0.45) {
+            probeAccum += max(cached.rgb, vec3(0.0)) * w;
+            validWeight += w;
         }
     }
+    vec3 accum = emitAccum + (validWeight > 1e-4 ? (probeAccum / validWeight) : vec3(0.0));
     return accum * float(RT_COLORED_LIGHT_STRENGTH);
 }
 
@@ -915,6 +1098,9 @@ vec3 evaluateVoxelColoredLighting(
     sampler3D voxelAlbedoTex,
     sampler3D voxelEmitTex,
     sampler3D voxelIrradTex,
+#ifdef VOXEL_USE_FACE_CACHE
+    usampler3D voxelFaceTex,
+#endif
     vec3 feetPos,
     vec3 camPos,
     vec3 worldSurfN,
@@ -935,22 +1121,12 @@ vec3 evaluateVoxelColoredLighting(
 ) {
     outSkyRTVis = 0.0;
     outLocalLight = vec3(0.0);
-    vec3 vPos = feetToVoxelPos(feetPos, camPos);
-    vec3 originV = vPos + worldGeoN * 0.06;
-    if (!inVoxelBounds(ivec3(floor(originV)))) {
+    vec4 first;
+    vec3 originV = resolveVoxelRayOrigin(voxelAlbedoTex, feetPos, camPos, worldGeoN, 0.06, first);
+    ivec3 startVC = ivec3(floor(originV));
+    if (!inVoxelBounds(startVC)) {
         outSkyRTVis = skyLightHint;
         return vec3(0.0);
-    }
-
-    // Do not nudge through thin geometry or across a stair riser.
-    ivec3 startVC = ivec3(floor(originV));
-    vec4 first = texelFetch(voxelAlbedoTex, startVC, 0);
-    if (first.a >= 0.72 && !partialVoxel(first.a)) {
-        vec3 nudged = vPos + worldGeoN * 0.18;
-        if (inVoxelBounds(ivec3(floor(nudged)))) {
-            originV = nudged;
-            first = texelFetch(voxelAlbedoTex, ivec3(floor(originV)), 0);
-        }
     }
 
     // Independent pixel rotations avoid the diagonal bands from two translated
@@ -970,26 +1146,27 @@ vec3 evaluateVoxelColoredLighting(
     // Direct visibility is independent of this indirect sampling budget.
     int hemiSamples = reducedBudget ? RT_SAMPLES / 2 : RT_SAMPLES;
     const int MAX_STEPS = RT_MAX_STEPS;
-    startVC = ivec3(floor(originV));
     ivec3 centerMC = startVC / 4;
     uvec4 nearby = nearbyEmitters[macroCellIndex(centerMC)];
     bool hasNearby = any(notEqual(nearby, uvec4(0u)));
     vec4 startEm = hasNearby ? texelFetch(voxelEmitTex, startVC, 0) : vec4(0.0);
     if (isLavaCauldron(first.a)) startEm = vec4(0.0);
+    bool stuckSolid = first.a >= 0.72 && !partialVoxel(first.a);
     bool solidEmitter = startEm.a > 0.01 && first.a >= 0.72;
     vec3 n = abs(worldGeoN);
     ivec3 axis = n.y >= max(n.x, n.z) ? ivec3(0, 1, 0)
                : n.x >= n.z ? ivec3(1, 0, 0) : ivec3(0, 0, 1);
     vec3 nearLight = vec3(0.0);
     if (hasNearby) {
-        nearLight = solidEmitter ? startEm.rgb : localEmitterLight(voxelAlbedoTex, voxelEmitTex, originV, worldSurfN, axis);
+        if (solidEmitter) nearLight = startEm.rgb;
+        else if (!stuckSolid) nearLight = localEmitterLight(voxelAlbedoTex, voxelEmitTex, originV, worldSurfN, axis);
     }
 
     vec3 hemiAccum = vec3(0.0);
     vec3 skyAccum  = vec3(0.0);
     float skyVisAccum = 0.0;
 
-    for (int s = 0; s < hemiSamples && !solidEmitter; s++) {
+    for (int s = 0; s < hemiSamples && !solidEmitter && !stuckSolid; s++) {
         float u1 = fract(seedA + (float(s) + 0.5) / float(hemiSamples));
         float u2 = fract(seedB + float(s) * 0.61803398875);
         vec3 rayDir = sampleCosineHemisphere(vec2(u1, u2), worldSurfN);
@@ -1008,6 +1185,9 @@ vec3 evaluateVoxelColoredLighting(
         vec3 skyTrans = vec3(1.0);
         vec3 rayRad = traceVoxelHemisphereRay(
             voxelAlbedoTex, voxelEmitTex, voxelIrradTex,
+#ifdef VOXEL_USE_FACE_CACHE
+            voxelFaceTex,
+#endif
             originV, rayDir, MAX_STEPS, useBounceCache,
             lightDir, directColor * smoothstep(0.0, 0.08, skyLightHint), axis, first, hitSky, skyTrans
         );
@@ -1069,11 +1249,19 @@ vec3 evaluateVoxelColoredLighting(
     }
 
     vec3 neeAccum = vec3(0.0);
-    for (int k = 0; k < NEE_COUNT; k++) {
+    for (int k = 0; k < NEE_COUNT && !stuckSolid; k++) {
         LightReservoir r = reservoirs[k];
         if (r.weight <= 0.0) continue;
+        ivec3 targetVC = ivec3(floor(r.position));
         vec3 jit = hash33(vec3(pixelCoord + float(k) * 7.3, float(frameCounter & 31))) - 0.5;
-        vec3 vis = traceVoxelShadowRay(voxelAlbedoTex, originV, r.position + jit * 0.90, ivec3(floor(r.position)));
+        // Keep shadow ray jitter strictly inside the emitter voxel so it can
+        // never jump across a wall face or above a lava cauldron's iron rim.
+        vec3 targetV = clamp(r.position + jit * 0.72, vec3(targetVC) + 0.06, vec3(targetVC) + 0.94);
+        if (inVoxelBounds(targetVC) && isLavaCauldron(texelFetch(voxelAlbedoTex, targetVC, 0).a)) {
+            targetV.xz = clamp(targetV.xz, vec2(targetVC.xz) + 0.16, vec2(targetVC.xz) + 0.84);
+            targetV.y = r.position.y;
+        }
+        vec3 vis = traceVoxelShadowRay(voxelAlbedoTex, originV, targetV, targetVC);
         neeAccum += r.chroma * vis * r.weight;
     }
     totalIrrad += neeAccum;

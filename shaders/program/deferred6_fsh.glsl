@@ -77,8 +77,8 @@ layout(location = 1) out vec4 outUpdatedNormals;
 layout(location = 2) out vec4 outUpdatedPBR;
 layout(location = 3) out vec4 outAlbedoAO;
 
-// 3x3 relative-depth-aware bilateral blur for GTAO, Contact Shadow & skyRTVis
-vec3 bilateralFilterAOSky(vec2 uv, float centerDepth) {
+// 3x3 relative-depth- and normal-aware bilateral blur for GTAO, Contact Shadow & skyRTVis
+vec3 bilateralFilterAOSky(vec2 uv, float centerDepth, vec3 centerViewGeoN) {
     vec2 texel = 1.0 / vec2(max(viewWidth, 1.0), max(viewHeight, 1.0));
     vec2 centerAO = texture(colortex5, uv).rg;
     float centerSky = texture(colortex9, uv).a;
@@ -92,10 +92,12 @@ vec3 bilateralFilterAOSky(vec2 uv, float centerDepth) {
             vec2 offUV = clamp(uv + vec2(float(x), float(y)) * texel * 1.35, vec2(0.001), vec2(0.999));
             float sd = texture(depthtex0, offUV).r;
             if (sd >= 0.9998 || isHandPixel(colortex2, offUV)) continue;
+            float ndot = saturate(dot(centerViewGeoN, decodeNormal(texture(colortex1, offUV).zw)));
+            if (ndot < 0.80) continue;
             float relDepthDiff = abs(sd - centerDepth) * invOneMinusD;
             float depthWeight = exp(-relDepthDiff * 18.0);
             float spatial = (x == 0 || y == 0) ? 1.0 : 0.65;
-            float w = depthWeight * spatial;
+            float w = depthWeight * spatial * sq(ndot);
             accum += vec3(texture(colortex5, offUV).rg, texture(colortex9, offUV).a) * w;
             weightSum += w;
         }
@@ -249,7 +251,7 @@ void main() {
         mat.roughness = applySpecularAAFromVariance(mat.roughness, surfNormalVar, viewDist);
     }
 
-    vec3 aoContactSky = isHand ? vec3(1.0, 1.0, skyLight) : bilateralFilterAOSky(texcoord, depth);
+    vec3 aoContactSky = isHand ? vec3(1.0, 1.0, skyLight) : bilateralFilterAOSky(texcoord, depth, viewGeoN);
     float combinedAO = vanillaAO * aoContactSky.r;
     float skyRTVis = saturate(aoContactSky.b);
 
@@ -269,9 +271,13 @@ void main() {
         mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
                                            float(shadowMapResolution));
         float playerOcclusion;
+        // Thin two-sided grass/leaf quads stay sunlit on their backlit side;
+        // solid blocks retain their true outward geometric normal.
+        vec3 shadowGeoN = ((matId == MAT_FOLIAGE || matId == MAT_LEAVES) && dot(worldGeoN, atm.lightDir) < 0.0)
+                        ? -worldGeoN : worldGeoN;
         shadowTrans = sampleShadowMap(
             shadowtex0, shadowtex1, shadowcolor0, shadowcolor1,
-            feetPos, worldGeoN, atm.lightDir,
+            feetPos, shadowGeoN, atm.lightDir,
             shadowView, shadowProjection,
             frameTimeCounter, cameraPosition, true, playerOcclusion
         );
@@ -300,7 +306,7 @@ void main() {
 #endif
     }
 
-    directLight = evaluateDirectPBR(mat, worldSurfN, V, atm.lightDir, atm.directColor, shadowTrans * skyGate);
+    directLight = evaluateDirectPBR(mat, worldSurfN, worldGeoN, V, atm.lightDir, atm.directColor, shadowTrans * skyGate, matId);
 #else
     // Deep, moody volcanic cavern relief: intentionally low so true RT lava/fire/soul/portal light dominates!
     float lavaProximity = exp(-max(worldPos.y - 31.0, 0.0) * 0.038) * smoothstep(130.0, 118.0, worldPos.y);

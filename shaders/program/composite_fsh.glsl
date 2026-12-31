@@ -11,6 +11,7 @@
 #include "/lib/lighting/pbr.glsl"
 #include "/lib/lighting/shadows.glsl"
 #include "/lib/lighting/shadow_history.glsl"
+#define VOXEL_USE_FACE_CACHE
 #include "/lib/lighting/voxel.glsl"
 #include "/lib/water/water.glsl"
 #include "/lib/water/thickness.glsl"
@@ -31,6 +32,8 @@ uniform sampler3D voxelAlbedoTex;
 uniform sampler3D voxelEmitTex;
 uniform sampler3D voxelIrradATex;
 uniform sampler3D voxelIrradBTex;
+uniform usampler3D voxelFaceATex;
+uniform usampler3D voxelFaceBTex;
 #ifndef DIMENSION_NETHER
 uniform sampler2D shadowtex0;
 uniform sampler2D shadowtex1;
@@ -123,10 +126,6 @@ void resolveTranslucency(bool hasOverlay) {
     vec3 worldPos  = frontFeet + cameraPosition;
     float viewDist = length(frontFeet);
 
-    vec3 voxelProbe = ((frameCounter & 1) == 0)
-        ? sampleVoxelColoredProbe(voxelEmitTex, voxelIrradATex, frontFeet, cameraPosition)
-        : sampleVoxelColoredProbe(voxelEmitTex, voxelIrradBTex, frontFeet, cameraPosition);
-
     vec3 viewSurfN  = decodeNormal(transNorms.xy);
     vec3 viewGeoN   = decodeNormal(transNorms.zw);
     vec3 worldSurfN = viewDirToWorld(viewSurfN, gbufferModelViewInverse);
@@ -135,6 +134,10 @@ void resolveTranslucency(bool hasOverlay) {
     vec3 viewDir  = safeNormalize(frontView);
     vec3 worldV   = safeNormalize(-frontFeet);
     float ssrWeight = screenReflectionWeight(viewDist);
+    vec3 probeSideN = dot(worldGeoN, worldV) < 0.0 ? -worldGeoN : worldGeoN;
+    vec3 voxelProbe = ((frameCounter & 1) == 0)
+        ? sampleVoxelColoredProbe(voxelEmitTex, voxelIrradATex, frontFeet + probeSideN * 0.06, cameraPosition)
+        : sampleVoxelColoredProbe(voxelEmitTex, voxelIrradBTex, frontFeet + probeSideN * 0.06, cameraPosition);
     vec3 handLight = vec3(0.0);
 #ifdef HANDHELD_LIGHT
     if (max(heldBlockLightValue, heldBlockLightValue2) > 0 && matId != MAT_EMISSIVE_MAGIC) {
@@ -281,11 +284,12 @@ void resolveTranslucency(bool hasOverlay) {
             if (ssr.a < 0.995) {
                 vec4 voxelRT = vec4(0.0);
 #ifdef RT_REFLECTIONS
-                vec3 vOrigin = feetToVoxelPos(frontFeet, cameraPosition) + wGeoN * 0.12;
+                vec4 waterReflFirst;
+                vec3 vOrigin = resolveVoxelRayOrigin(voxelAlbedoTex, frontFeet, cameraPosition, wGeoN, 0.12, waterReflFirst);
                 if (inVoxelBounds(ivec3(floor(vOrigin)))) {
                     voxelRT = ((frameCounter & 1) == 0)
-                        ? traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradATex, vOrigin, worldRefl, 40, atm.lightDir, atm.directColor)
-                        : traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradBTex, vOrigin, worldRefl, 40, atm.lightDir, atm.directColor);
+                        ? traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradATex, voxelFaceATex, vOrigin, worldRefl, 40, atm.lightDir, atm.directColor)
+                        : traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradBTex, voxelFaceBTex, vOrigin, worldRefl, 40, atm.lightDir, atm.directColor);
                 }
 #endif
                 vec4 worldRT = vec4(0.0);
@@ -458,11 +462,12 @@ void resolveTranslucency(bool hasOverlay) {
     if (ssr.a < 0.995) {
         vec4 voxelRT = vec4(0.0);
 #ifdef RT_REFLECTIONS
-        vec3 vOrigin = feetToVoxelPos(frontFeet, cameraPosition) + wGeoN * 0.12;
+        vec4 glassReflFirst;
+        vec3 vOrigin = resolveVoxelRayOrigin(voxelAlbedoTex, frontFeet, cameraPosition, wGeoN, 0.12, glassReflFirst);
         if (inVoxelBounds(ivec3(floor(vOrigin)))) {
             voxelRT = ((frameCounter & 1) == 0)
-                ? traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradATex, vOrigin, worldRefl, 40, atm.lightDir, atm.directColor)
-                : traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradBTex, vOrigin, worldRefl, 40, atm.lightDir, atm.directColor);
+                ? traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradATex, voxelFaceATex, vOrigin, worldRefl, 40, atm.lightDir, atm.directColor)
+                : traceVoxelReflectionRay(voxelAlbedoTex, voxelEmitTex, voxelIrradBTex, voxelFaceBTex, vOrigin, worldRefl, 40, atm.lightDir, atm.directColor);
         }
 #endif
         vec4 worldRT = vec4(0.0);

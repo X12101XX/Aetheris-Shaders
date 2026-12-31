@@ -8,6 +8,7 @@
 // ==============================================================================
 
 #define VOXEL_USE_MACRO_SSBO
+#define VOXEL_USE_FACE_CACHE
 #include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
 #include "/lib/util/space.glsl"
@@ -29,6 +30,8 @@ uniform sampler3D voxelAlbedoTex;
 uniform sampler3D voxelEmitTex;
 uniform sampler3D voxelIrradATex;
 uniform sampler3D voxelIrradBTex;
+uniform usampler3D voxelFaceATex;
+uniform usampler3D voxelFaceBTex;
 
 uniform mat4 gbufferProjectionInverse;
 uniform mat4 gbufferModelViewInverse;
@@ -103,7 +106,7 @@ void main() {
     vec3 irrad, localLight;
     if ((frameCounter & 1) == 0) {
         irrad = evaluateVoxelColoredLighting(
-            voxelAlbedoTex, voxelEmitTex, voxelIrradATex,
+            voxelAlbedoTex, voxelEmitTex, voxelIrradATex, voxelFaceATex,
             feetPos, cameraPosition, worldSurfN, worldGeoN,
             reducedBudget, matLight.g, atm.skyZenith, atm.skyHorizon, atm.lightDir, atm.directColor,
             heldItemId, heldBlockLightValue, heldItemId2, heldBlockLightValue2,
@@ -111,7 +114,7 @@ void main() {
         );
     } else {
         irrad = evaluateVoxelColoredLighting(
-            voxelAlbedoTex, voxelEmitTex, voxelIrradBTex,
+            voxelAlbedoTex, voxelEmitTex, voxelIrradBTex, voxelFaceBTex,
             feetPos, cameraPosition, worldSurfN, worldGeoN,
             reducedBudget, matLight.g, atm.skyZenith, atm.skyHorizon, atm.lightDir, atm.directColor,
             heldItemId, heldBlockLightValue, heldItemId2, heldBlockLightValue2,

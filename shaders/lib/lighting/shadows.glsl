@@ -60,11 +60,13 @@ vec3 computeWaterCausticsRGB(vec3 worldPos, vec3 lightDir, float time) {
 
 // Depth change per shadow UV on the geometric receiver plane. The inverse
 // radial distortion has different scales along and across the radius.
+// Clamp grazing slopes so receiver-plane extrapolation never pierces thin
+// doors, slabs or 90-degree corners.
 vec2 shadowReceiverGradient(vec3 worldGeoNormal, vec2 uv, float distortFactor,
                             mat4 shadowMV, mat4 shadowProj) {
     vec3 n = mat3(shadowMV) * worldGeoNormal;
     vec2 slope = -0.5 * shadowProj[2][2] * n.xy
-               / (vec2(shadowProj[0][0], shadowProj[1][1]) * max(abs(n.z), 0.12)) * sign(n.z);
+               / (vec2(shadowProj[0][0], shadowProj[1][1]) * max(abs(n.z), 0.35)) * sign(n.z);
     vec2 radial = uv - 0.5;
     radial *= inversesqrt(max(dot(radial, radial), 1e-10));
     return slope * distortFactor + radial * dot(slope, radial)
@@ -74,18 +76,21 @@ vec2 shadowReceiverGradient(vec3 worldGeoNormal, vec2 uv, float distortFactor,
 // Only sample transmission at unblocked opaque-depth taps.
 vec3 shadowTransmission(sampler2D shadowTex0, sampler2D shadowCol0,
                         ivec2 pixel, float receiverDepth, inout float waterHit) {
-    bool checkTranslucent = false;
+    float dAll = texelFetch(shadowTex0, pixel, 0).r;
+    if (receiverDepth > dAll + 0.0002) {
+        vec4 sc = texelFetch(shadowCol0, pixel, 0);
+        // Opaque-to-light translucent casters such as tinted glass block all direct light.
+        if (sc.a >= 0.98) {
+            return vec3(0.0);
+        }
+        bool checkTranslucent = false;
 #ifdef COLORED_SHADOWS
-    checkTranslucent = true;
+        checkTranslucent = true;
 #endif
 #ifdef WATER_CAUSTICS
-    checkTranslucent = true;
+        checkTranslucent = true;
 #endif
-
-    if (checkTranslucent) {
-        float dAll = texelFetch(shadowTex0, pixel, 0).r;
-        if (receiverDepth > dAll + 0.0002) {
-            vec4 sc = texelFetch(shadowCol0, pixel, 0);
+        if (checkTranslucent) {
             // Water is flagged in shadow.fsh via low alpha (~0.05) with cyan-white marker
             if (sc.a < 0.12) {
                 waterHit += 1.0;
@@ -114,17 +119,26 @@ vec3 sampleSurfaceShadow(
     playerOcclusion = 0.0;
     waterHit = 0.0;
     float distortion;
-    vec3 sc = feetToShadowScreen(feetPos, shadowMV, shadowProj, distortion);
-    if (sc.z <= 0.0 || sc.z >= 1.0) return vec3(1.0);
+    vec3 scRaw = feetToShadowScreen(feetPos, shadowMV, shadowProj, distortion);
+    if (scRaw.z <= 0.0 || scRaw.z >= 1.0) return vec3(1.0);
     ivec2 size = textureSize(opaqueDepth, 0);
-    vec2 p = sc.xy * vec2(size);
-    ivec2 center = ivec2(floor(p));
-    if (any(lessThan(center, ivec2(0))) || any(greaterThanEqual(center, size))) return vec3(1.0);
 
     float depthPerBlock = 0.25 * abs(shadowProj[2][2]);
     float texelWidth = 2.0 * getShadowDistortionJacobian(distortion)
                      / (float(size.x) * abs(shadowProj[0][0]));
-    float z = sc.z - depthPerBlock * clamp(texelWidth * 0.55, 0.012, 0.12);
+    vec3 nShadow = mat3(shadowMV) * geoN;
+    // Offset along the geometric normal so sunlit grazing surfaces never
+    // self-shadow while shaded corners and thin doors stay behind occluders.
+    float normalBias = clamp(texelWidth * (0.14 + 0.64 * length(nShadow.xy)), 0.008, 0.105);
+    vec3 sc = feetToShadowScreen(feetPos + geoN * normalBias, shadowMV, shadowProj, distortion);
+    if (sc.z <= 0.0 || sc.z >= 1.0) return vec3(1.0);
+    texelWidth = 2.0 * getShadowDistortionJacobian(distortion)
+               / (float(size.x) * abs(shadowProj[0][0]));
+    vec2 p = sc.xy * vec2(size);
+    ivec2 center = ivec2(floor(p));
+    if (any(lessThan(center, ivec2(0))) || any(greaterThanEqual(center, size))) return vec3(1.0);
+
+    float z = sc.z - depthPerBlock * clamp(texelWidth * 0.10, 0.003, 0.020);
 #if SHADOW_QUALITY == 0
     // One comparison per grid. Do not count the snapped player twice.
     if (grid.z > 0.0) {
@@ -148,9 +162,13 @@ vec3 sampleSurfaceShadow(
     // through their zero-weight boundaries so rounding never drops a tap.
     // Keep the static kernel independent of the player's position. At lower
     // map densities retain enough neighbours to resolve cutout silhouettes.
-    float radius = min(float(RADIUS), max(2.5, 0.095 / texelWidth));
+    float baseRadius = min(float(RADIUS), max(2.5, 0.095 / texelWidth));
+    // Tighten the PCF kernel on grazing surfaces so shadow texels stretched
+    // across a corner or thin door do not sample sunlit space past the blocker.
+    float radius = mix(0.85, baseRadius, smoothstep(0.06, 0.42, abs(nShadow.z)));
     vec2 phase = p - (vec2(center) + 0.5);
     vec2 slope = shadowReceiverGradient(geoN, sc.xy, distortion, shadowMV, shadowProj) / vec2(size);
+    float maxSlopeShift = depthPerBlock * clamp(texelWidth * 1.35, 0.035, 0.14);
     float invRadius2 = 1.0 / sq(radius);
     int extent = min(RADIUS, int(ceil(radius - 0.5 + 0.5 * grid.z)));
     vec2 playerWeight = vec2(0.0), playerBlocked = vec2(0.0);
@@ -167,9 +185,9 @@ vec3 sampleSurfaceShadow(
             if (min(r2, rp2) >= 1.0) continue;
             ivec2 pixel = clamp(center + offset, ivec2(0), size - 1);
             float depth = texelFetch(opaqueDepth, pixel, 0).r;
-            float receiver = z + dot(slope, delta);
+            float receiver = z + clamp(dot(slope, delta), -maxSlopeShift, maxSlopeShift);
             vec2 w = 1.0 - smoothstep(vec2(0.0), vec2(0.48, 1.0), vec2(r2));
-            float playerZ = z + dot(slope, dPlayer);
+            float playerZ = z + clamp(dot(slope, dPlayer), -maxSlopeShift, maxSlopeShift);
             float caster = 1.0;
             if (max(receiver, playerZ) > depth)
                 caster = texelFetch(casterData, pixel, 0).a;

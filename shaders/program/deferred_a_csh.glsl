@@ -18,9 +18,13 @@ uniform sampler3D voxelAlbedoTex;
 uniform sampler3D voxelEmitTex;
 uniform sampler3D voxelIrradATex;
 uniform sampler3D voxelIrradBTex;
+uniform usampler3D voxelFaceATex;
+uniform usampler3D voxelFaceBTex;
 
 layout(rgba16f) writeonly uniform image3D voxelIrradAImg;
 layout(rgba16f) writeonly uniform image3D voxelIrradBImg;
+layout(r32ui) writeonly uniform uimage3D voxelFaceAImg;
+layout(r32ui) writeonly uniform uimage3D voxelFaceBImg;
 
 #ifndef DIMENSION_NETHER
 uniform sampler2D shadowtex1;
@@ -41,6 +45,23 @@ vec4 readPrevIrrad(ivec3 vc, bool writeToA) {
     if (!inVoxelBounds(vc)) return vec4(0.0);
     return writeToA ? texelFetch(voxelIrradBTex, vc, 0)
                     : texelFetch(voxelIrradATex, vc, 0);
+}
+
+uint readPrevFacePacked(ivec3 vc, int face, bool writeToA) {
+    if (!inVoxelBounds(vc)) return 0u;
+    ivec3 fc = voxelFaceCoord(vc, face);
+    return writeToA ? texelFetch(voxelFaceBTex, fc, 0).r
+                    : texelFetch(voxelFaceATex, fc, 0).r;
+}
+
+vec3 readPrevFaceIrrad(ivec3 vc, int face, bool writeToA) {
+    return unpackVoxelRGB9E5(readPrevFacePacked(vc, face, writeToA));
+}
+
+void writeFacePacked(ivec3 vc, int face, uint packed, bool writeToA) {
+    ivec3 fc = voxelFaceCoord(vc, face);
+    if (writeToA) imageStore(voxelFaceAImg, fc, uvec4(packed, 0u, 0u, 0u));
+    else          imageStore(voxelFaceBImg, fc, uvec4(packed, 0u, 0u, 0u));
 }
 
 // The previous compute pass has finished writing macroCells. Share this
@@ -121,19 +142,18 @@ void main() {
     if (stagger && ((tile.x + tile.y + tile.z + frameCounter) & 1) != 0) {
         if (writeToA) imageStore(voxelIrradAImg, vc, prev);
         else          imageStore(voxelIrradBImg, vc, prev);
+        for (int f = 0; f < 6; ++f) {
+            writeFacePacked(vc, f, readPrevFacePacked(prevVC, f, writeToA), writeToA);
+        }
         return;
     }
 #endif
 
-    vec3 outRad = vec3(0.0);
     int litAxes = 0;
-
-    // Direct self-emission seeds the radiance cache cleanly for reflective/multi-bounce rays
-    if (emit.a > 0.005) {
-        outRad += emit.rgb * 0.65;
-    }
-
+    vec3 emitSeed = emit.a > 0.005 ? (emit.rgb * 0.65) : vec3(0.0);
+    float alpha = hasPrev ? 0.22 : 1.0;
 #ifdef RT_GI
+    if (stagger) alpha = 1.0 - sq(1.0 - alpha);
 #ifndef DIMENSION_NETHER
     vec3 sunDir  = viewDirToWorld(safeNormalize(sunPosition), gbufferModelViewInverse);
     vec3 moonDir = viewDirToWorld(safeNormalize(moonPosition), gbufferModelViewInverse);
@@ -144,7 +164,9 @@ void main() {
                 && dot(rel.xz, rel.xz) < shadowDistance * shadowDistance * 0.80;
 #endif
 
-    // Trace 6 stochastic spherical DDA rays for multi-bounce colored diffuse propagation
+    // Trace 1 stochastic cosine-hemisphere DDA ray per exposed face and store
+    // each face's bounce independently so 1-block walls/floors/ceilings never
+    // bleed light from one side to the other.
     const int CACHE_RAYS = 6;
     const int CACHE_STEPS = 24;
     const vec3 dirs[6] = vec3[6](
@@ -155,15 +177,24 @@ void main() {
 
     float seedA = ignTemporal(vec2(vc.x + vc.z * 11, vc.y * 7), frameCounter);
     float seedB = ignTemporal(vec2(vc.y * 13 + vc.z, vc.x * 5), frameCounter + 19);
+    vec3 bounceAlb = min(albOcc.rgb, vec3(0.80));
+    float bounceScale = (1.0 / float(CACHE_RAYS)) * INV_PI * float(RT_BOUNCE_STRENGTH) * 2.2;
 
-    vec3 gather = vec3(0.0);
+    vec3 summaryAccum = vec3(0.0);
+    float exposedCount = 0.0;
     for (int i = 0; i < CACHE_RAYS; i++) {
         vec3 faceN = dirs[i];
         // Skip rays whose immediate neighbor is completely solid opaque rock (interior wall culling)
         ivec3 nbVC = vc + ivec3(faceN);
-        if (!inVoxelBounds(nbVC)) continue;
+        if (!inVoxelBounds(nbVC)) {
+            writeFacePacked(vc, i, 0u, writeToA);
+            continue;
+        }
         float neighbor = texelFetch(voxelAlbedoTex, nbVC, 0).a;
-        if (neighbor >= 0.72 && !partialVoxel(neighbor)) continue;
+        if (neighbor >= 0.72 && !partialVoxel(neighbor)) {
+            writeFacePacked(vc, i, 0u, writeToA);
+            continue;
+        }
 
 #ifndef DIMENSION_NETHER
         // Test the exposed face itself. The opposite side of a one-block
@@ -172,7 +203,7 @@ void main() {
             float df;
             vec3 sc = feetToShadowScreen(rel + faceN * 0.55, shadowView, shadowProjection, df);
             if (all(greaterThan(sc, vec3(0.004))) && all(lessThan(sc, vec3(0.996)))) {
-                float bias = abs(shadowProjection[2][2]) * 0.035;
+                float bias = abs(shadowProjection[2][2]) * 0.012;
                 if (sc.z <= textureLod(shadowtex1, sc.xy, 0.0).r + bias)
                     litAxes |= 1 << (i / 2);
             }
@@ -184,6 +215,7 @@ void main() {
         vec3 origin = vec3(vc) + 0.5 + faceN * 0.55;
 
         ivec3 rvc = ivec3(floor(origin));
+        ivec3 prevRvc = vc;
         ivec3 stepDir = ivec3(
             rayDir.x >= 0.0 ? 1 : -1,
             rayDir.y >= 0.0 ? 1 : -1,
@@ -200,6 +232,7 @@ void main() {
             ((rayDir.z >= 0.0 ? float(rvc.z + 1) - origin.z : origin.z - float(rvc.z))) * invDir.z
         );
 
+        vec3 faceGather = vec3(0.0);
         vec3 throughput = vec3(1.0);
         for (int s = 0; s < CACHE_STEPS; s++) {
             // Escaping sky rays are evaluated at the receiver in Stream A.
@@ -214,36 +247,47 @@ void main() {
                 float tHit;
                 if (aHit.a >= 0.72 || rayHitsEmitterSphere(origin, rayDir, vec3(rvc) + 0.5,
                                                            emitterRadius(eHit.a), tHit)) {
-                    gather += max(eHit.rgb, vec3(0.0)) * throughput;
+                    faceGather += max(eHit.rgb, vec3(0.0)) * throughput;
                     break;
                 }
             }
             if (aHit.a >= 0.72) {
                 vec4 bounce = readPrevIrrad(rvc + camDelta, writeToA);
-                if (abs(cachedOccupancy(bounce.a) - aHit.a) < 0.001)
-                    gather += max(bounce.rgb, vec3(0.0)) * throughput * 0.72;
+                if (abs(cachedOccupancy(bounce.a) - aHit.a) < 0.001) {
+                    int hitFace = voxelFaceIndex(prevRvc - rvc);
+                    vec3 faceBounce = readPrevFaceIrrad(rvc + camDelta, hitFace, writeToA);
+                    faceGather += faceBounce * throughput * 0.72;
+                }
                 break;
             } else if (aHit.a >= 0.20 && aHit.a < 0.42) {
                 throughput *= mix(vec3(1.0), clamp(aHit.rgb * 1.45, vec3(0.04), vec3(0.98)), 0.78);
             }
 
+            prevRvc = rvc;
             stepVoxel(rvc, tMax, stepDir, invDir);
         }
+
+        vec3 faceOut = emitSeed + bounceAlb * faceGather * bounceScale;
+        faceOut = min(max(faceOut, vec3(0.0)), vec3(24.0));
+        if (any(isnan(faceOut)) || any(isinf(faceOut))) faceOut = vec3(0.0);
+        vec3 prevFace = hasPrev ? readPrevFaceIrrad(prevVC, i, writeToA) : vec3(0.0);
+        vec3 faceBlended = mix(prevFace, faceOut, alpha);
+        writeFacePacked(vc, i, packVoxelRGB9E5(faceBlended), writeToA);
+        summaryAccum += faceBlended;
+        exposedCount += 1.0;
     }
 
-    vec3 incoming = gather * (1.0 / float(CACHE_RAYS));
-    vec3 bounceAlb = min(albOcc.rgb, vec3(0.80));
-    outRad += bounceAlb * incoming * (INV_PI * float(RT_BOUNCE_STRENGTH) * 2.2);
+    vec3 blended = exposedCount > 0.0 ? (summaryAccum / exposedCount) : emitSeed;
+#else
+    vec3 outRad = min(max(emitSeed, vec3(0.0)), vec3(24.0));
+    if (any(isnan(outRad)) || any(isinf(outRad))) outRad = vec3(0.0);
+    vec3 blended = mix(prevRad, outRad, alpha);
+    uint packedEmit = packVoxelRGB9E5(blended);
+    for (int f = 0; f < 6; ++f) {
+        writeFacePacked(vc, f, packedEmit, writeToA);
+    }
 #endif // RT_GI
 
-    outRad = min(max(outRad, vec3(0.0)), vec3(24.0));
-    if (any(isnan(outRad)) || any(isinf(outRad))) outRad = vec3(0.0);
-
-    float alpha = hasPrev ? 0.22 : 1.0;
-#ifdef RT_GI
-    if (stagger) alpha = 1.0 - sq(1.0 - alpha);
-#endif
-    vec3 blended = mix(prevRad, outRad, alpha);
     if (tag > 0.0) tag = round(tag * 255.0) + float(litAxes << 8);
     if (writeToA) imageStore(voxelIrradAImg, vc, vec4(blended, tag));
     else          imageStore(voxelIrradBImg, vc, vec4(blended, tag));

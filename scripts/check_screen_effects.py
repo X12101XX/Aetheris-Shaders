@@ -43,13 +43,16 @@ class Screen:
             if key in self.program:
                 self.program[key].value = value
         for name in self.program:
-            # GL_SAMPLER_2D / GL_SAMPLER_3D. Initialize even unused branches
-            # so a newly added texture cannot silently alias scene colour.
+            # GL_SAMPLER_2D / GL_SAMPLER_3D / GL_UNSIGNED_INT_SAMPLER_3D.
+            # Initialize even unused branches so a newly added texture cannot
+            # silently alias scene colour.
             kind = getattr(self.program[name], "gl_type", None)
-            if kind not in (0x8B5E, 0x8B5F):
+            if kind not in (0x8B5E, 0x8B5F, 0x8DD3):
                 continue
             unit = len(self.textures)
-            if kind == 0x8B5F:
+            if kind == 0x8DD3:
+                texture = ctx.texture3d((384, 256, 128), 1, bytes(384*256*128*4), dtype="u4")
+            elif kind == 0x8B5F:
                 texture = ctx.texture3d((128, 128, 128), 4, bytes(128**3 * 4))
             else:
                 texture = ctx.texture(size, 4, bytes(size[0]*size[1]*16), dtype="f4")
