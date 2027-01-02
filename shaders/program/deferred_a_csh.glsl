@@ -7,6 +7,9 @@
 #include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
 #include "/lib/util/space.glsl"
+#ifndef DIMENSION_NETHER
+#include "/lib/util/shadow_grid.glsl"
+#endif
 #include "/lib/atmosphere/sky.glsl"
 #define VOXEL_USE_MACRO_SSBO
 #include "/lib/lighting/voxel.glsl"
@@ -158,8 +161,8 @@ void main() {
     vec3 sunDir  = viewDirToWorld(safeNormalize(sunPosition), gbufferModelViewInverse);
     vec3 moonDir = viewDirToWorld(safeNormalize(moonPosition), gbufferModelViewInverse);
     AtmosphereParams atm = computeAtmosphereParams(sunDir, moonDir, rainStrength, thunderStrength);
-    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
-                                       float(shadowMapResolution));
+    mat4 shadowView = resolveStableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                              float(shadowMapResolution));
     bool testSun = tag > 0.0 && atm.lightDir.y > 0.04
                 && dot(rel.xz, rel.xz) < shadowDistance * shadowDistance * 0.80;
 #endif

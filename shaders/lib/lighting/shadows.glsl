@@ -124,8 +124,8 @@ vec3 sampleSurfaceShadow(
     ivec2 size = textureSize(opaqueDepth, 0);
 
     float depthPerBlock = 0.25 * abs(shadowProj[2][2]);
-    float texelWidth = 2.0 * getShadowDistortionJacobian(distortion)
-                     / (float(size.x) * abs(shadowProj[0][0]));
+    float jacobian = getShadowDistortionJacobian(distortion);
+    float texelWidth = 2.0 * jacobian / (float(size.x) * abs(shadowProj[0][0]));
     vec2 p = sc.xy * vec2(size);
     ivec2 center = ivec2(floor(p));
     if (any(lessThan(center, ivec2(0))) || any(greaterThanEqual(center, size))) return vec3(1.0);
@@ -136,20 +136,26 @@ vec3 sampleSurfaceShadow(
     vec2 phase = p - (vec2(center) + 0.5);
     vec2 slope = shadowReceiverGradient(geoN, sc.xy, distortion, shadowMV, shadowProj) / vec2(size);
 #if SHADOW_QUALITY == 0
-    // One comparison per grid. Do not count the snapped player twice.
+    // One comparison per grid. Do not count the snapped player twice, and never
+    // leak light when a player texel overlaps a blocked terrain shadow.
+    bool terrainAtPlayer = false;
     if (grid.z > 0.0) {
         ivec2 q = clamp(ivec2(floor(p + grid.xy)), ivec2(0), size - 1);
         float playerZ = z + dot(slope, vec2(q - center) - phase - grid.xy);
-        if (texelFetch(opaqueDepth, q, 0).r < playerZ && texelFetch(casterData, q, 0).a < 0.5) {
-            playerOcclusion = 1.0;
-            return vec3(0.0);
+        if (texelFetch(opaqueDepth, q, 0).r < playerZ) {
+            if (texelFetch(casterData, q, 0).a < 0.5) {
+                playerOcclusion = 1.0;
+                return vec3(0.0);
+            }
+            terrainAtPlayer = true;
         }
     }
     z -= dot(slope, phase);
     if (texelFetch(opaqueDepth, center, 0).r < z) {
         // A player at the terrain centre was already tested on its own grid.
         // Its opaque depth must not be interpreted as tinted glass.
-        if (grid.z > 0.0 && texelFetch(casterData, center, 0).a < 0.5) return vec3(1.0);
+        if (grid.z > 0.0 && texelFetch(casterData, center, 0).a < 0.5)
+            return terrainAtPlayer ? vec3(0.0) : vec3(1.0);
         return vec3(0.0);
     }
     if (receiveTint) return shadowTransmission(depthAll, tint, center, z, waterHit);
@@ -158,15 +164,25 @@ vec3 sampleSurfaceShadow(
     const int RADIUS = SHADOW_QUALITY + 1;
     // The player centre can move by half a texel. Include both footprints
     // through their zero-weight boundaries so rounding never drops a tap.
-    // Keep the static kernel independent of the player's position. At lower
-    // map densities retain enough neighbours to resolve cutout silhouettes.
-    float radius = min(float(RADIUS), max(2.5, 0.095 / texelWidth));
+    // Keep the static kernel independent of the player's position. Span enough
+    // texels at 2048px+ so 35-degree sun-angle shadow edges blend cleanly
+    // without staircase scallops while staying bounded by RADIUS.
+    float radius = min(float(RADIUS), max(2.5, 0.132 / texelWidth));
     float invRadius2 = 1.0 / sq(radius);
     int extent = min(RADIUS, int(ceil(radius - 0.5 + 0.5 * grid.z)));
-    vec2 playerWeight = vec2(0.0), playerBlocked = vec2(0.0);
-    vec2 terrainWeight = vec2(0.0), terrainBlocked = vec2(0.0);
+
+    vec2 radial = sc.xy - 0.5;
+    radial *= inversesqrt(max(dot(radial, radial), 1e-10));
+    vec2 invSize2 = 2.0 / vec2(size);
+    vec2 invProjXY = 1.0 / vec2(shadowProj[0][0], shadowProj[1][1]);
+    float invDepthScale = 1.0 / (0.25 * shadowProj[2][2]);
+
+    vec2 totalWeight = vec2(0.0), playerWeight = vec2(0.0);
+    vec2 unionBlocked = vec2(0.0), playerUnionBlocked = vec2(0.0), playerMaskBlocked = vec2(0.0);
+    float unionDepth = 0.0, playerUnionDepth = 0.0, playerMaskDepth = 0.0;
+    float terrainAnyBlocked = 0.0, unblockedWeight = 0.0;
     vec4 tintLoss = vec4(0.0);
-    float playerDepth = 0.0, terrainDepth = 0.0;
+
     for (int y = -extent; y <= extent; ++y) {
         for (int x = -extent; x <= extent; ++x) {
             ivec2 offset = ivec2(x, y);
@@ -175,56 +191,118 @@ vec3 sampleSurfaceShadow(
             float r2 = dot(delta, delta) * invRadius2;
             float rp2 = dot(dPlayer, dPlayer) * invRadius2;
             if (min(r2, rp2) >= 1.0) continue;
+
             ivec2 pixel = clamp(center + offset, ivec2(0), size - 1);
             float depth = texelFetch(opaqueDepth, pixel, 0).r;
             float receiver = z + dot(slope, delta);
-            vec2 w = 1.0 - smoothstep(vec2(0.0), vec2(0.48, 1.0), vec2(r2));
             float playerZ = z + dot(slope, dPlayer);
-            float caster = 1.0;
-            if (grid.z > 0.0 && max(receiver, playerZ) > depth)
-                caster = texelFetch(casterData, pixel, 0).a;
+            vec2 w = 1.0 - smoothstep(vec2(0.0), vec2(0.64, 1.0), vec2(r2));
+            totalWeight += w;
+            vec2 wp = vec2(0.0);
             if (grid.z > 0.0) {
-                vec2 wp = 1.0 - smoothstep(vec2(0.0), vec2(0.48, 1.0), vec2(rp2));
+                wp = 1.0 - smoothstep(vec2(0.0), vec2(0.64, 1.0), vec2(rp2));
                 playerWeight += wp;
-                if (caster < 0.5) {
-                    if (playerZ > depth) {
-                        playerBlocked += wp;
-                        playerDepth += wp.y * (playerZ - depth);
-                    } else {
-                        terrainWeight += w;
-                    }
-                    continue;
+            }
+
+            bool candTerrain = receiver > depth;
+            bool candPlayer = (grid.z > 0.0) && (playerZ > depth);
+            bool needCaster = (grid.z > 0.0 && (candTerrain || candPlayer)) || (candTerrain && depth > z);
+            vec4 casterRaw = needCaster ? texelFetch(casterData, pixel, 0) : vec4(0.0, 0.0, 0.0, 1.0);
+            bool isPlayer = (grid.z > 0.0) && (casterRaw.a < 0.5);
+
+            if (isPlayer) {
+                if (candPlayer) {
+                    float sep = playerZ - depth;
+                    playerMaskBlocked += wp;
+                    playerMaskDepth += wp.y * sep;
+                    playerUnionBlocked += wp;
+                    playerUnionDepth += wp.y * sep;
+                    unionBlocked += w;
+                    unionDepth += w.y * sep;
+                }
+                continue;
+            }
+
+            // Dual caster-plane rejection: when receiver-plane extrapolation tests
+            // an opaque caster farther from the sun than the receiver (depth > z),
+            // verify the receiver is actually behind that caster's plane. A sunlit
+            // face next to a perpendicular floor lies strictly in front of the floor
+            // (behindCaster <= 0) and must not self-shadow along the shared edge.
+            if (candTerrain && depth > z && casterRaw.b > 0.5) {
+                vec3 casterN = decodeNormal(casterRaw.rg);
+                vec3 nc = mat3(shadowMV) * casterN;
+                if (nc.z > 0.05 && dot(geoN, casterN) < 0.85) {
+                    vec2 dDist = delta * invSize2;
+                    vec2 dClip = dDist * distortion + radial * dot(dDist, radial) * (jacobian - distortion);
+                    vec2 dLight = dClip * invProjXY;
+                    float behindCaster = dot(nc.xy, dLight) + nc.z * ((depth - sc.z) * invDepthScale);
+                    if (behindCaster <= 0.0) candTerrain = false;
                 }
             }
-            terrainWeight += w;
-            if (receiver > depth) {
-                // Opaque depth already accounts for alpha-tested holes.
-                terrainBlocked += w;
-                terrainDepth += w.y * (receiver - depth);
-            } else if (receiveTint) {
+
+            if (candTerrain) {
+                float sep = receiver - depth;
+                unionBlocked += w;
+                unionDepth += w.y * sep;
+                if (grid.z > 0.0) {
+                    playerUnionBlocked += wp;
+                    playerUnionDepth += wp.y * sep;
+                    terrainAnyBlocked += max(w.y, wp.y);
+                }
+            } else if (receiveTint && w.y > 0.0) {
+                unblockedWeight += w.y;
                 float water = 0.0;
                 vec3 trans = shadowTransmission(depthAll, tint, pixel, receiver, water);
                 tintLoss += w.y * vec4(1.0 - trans, water);
             }
         }
     }
-    // Composite the player over the non-player samples. A fully covered
-    // footprint stays dark when the player crosses a static shadow.
-    vec2 softness = vec2(1.0);
+
+    // Integrate unified terrain + player coverage without hole-punching either
+    // footprint so merged shadows never produce bright interior halos or seams.
+    float softW = 1.0;
 #if SHADOW_QUALITY >= 2
-    vec2 separation = vec2(playerDepth, terrainDepth)
-                    / (max(vec2(playerBlocked.y, terrainBlocked.y), vec2(1e-5)) * depthPerBlock);
-    softness = smoothstep(vec2(0.02), vec2(0.85), separation);
+    float sepW = unionDepth / (max(unionBlocked.y, 1e-5) * depthPerBlock);
+    softW = smoothstep(0.02, 0.85, sepW);
 #endif
-    vec2 pc = playerBlocked / max(playerWeight, vec2(1e-6));
-    playerOcclusion = mix(pc.x, pc.y, softness.x);
-    vec2 tc = terrainBlocked / max(terrainWeight, vec2(1e-6));
-    // The tight kernel may contain only the player, even when the wider
-    // kernel sees terrain. Fall back to that terrain instead of leaking light.
-    if (terrainWeight.x < 1e-6) tc.x = tc.y;
-    float terrainVis = 1.0 - mix(tc.x, tc.y, softness.y);
-    tintLoss /= max(terrainWeight.y - terrainBlocked.y, 1e-6);
-    float vis = (1.0 - playerOcclusion) * terrainVis;
+    vec2 uw = unionBlocked / max(totalWeight, vec2(1e-6));
+    float occ = mix(uw.x, uw.y, softW);
+
+    if (grid.z > 0.0) {
+        if (terrainAnyBlocked <= 0.0) {
+            // Pure player shadow (no terrain blockers in kernel): strictly use the
+            // snapped player footprint so playerOcclusion == 1 - vis identically.
+            float softPM = 1.0;
+#if SHADOW_QUALITY >= 2
+            float sepPM = playerMaskDepth / (max(playerMaskBlocked.y, 1e-5) * depthPerBlock);
+            softPM = smoothstep(0.02, 0.85, sepPM);
+#endif
+            vec2 pm = playerMaskBlocked / max(playerWeight, vec2(1e-6));
+            playerOcclusion = mix(pm.x, pm.y, softPM);
+            occ = playerOcclusion;
+        } else if (playerMaskBlocked.y > 0.0) {
+            float softPU = 1.0, softPM = 1.0;
+#if SHADOW_QUALITY >= 2
+            float sepPU = playerUnionDepth / (max(playerUnionBlocked.y, 1e-5) * depthPerBlock);
+            float sepPM = playerMaskDepth / (max(playerMaskBlocked.y, 1e-5) * depthPerBlock);
+            softPU = smoothstep(0.02, 0.85, sepPU);
+            softPM = smoothstep(0.02, 0.85, sepPM);
+#endif
+            vec2 pu = playerUnionBlocked / max(playerWeight, vec2(1e-6));
+            vec2 pm = playerMaskBlocked / max(playerWeight, vec2(1e-6));
+            float occPU = mix(pu.x, pu.y, softPU);
+            playerOcclusion = mix(pm.x, pm.y, softPM);
+
+            float pFrac = playerMaskBlocked.y / max(playerWeight.y, 1e-6);
+            float tFrac = terrainAnyBlocked / max(max(totalWeight.y, playerWeight.y), 1e-6);
+            float alpha = smoothstep(0.0, 1.0, pFrac / max(pFrac + tFrac, 1e-6));
+            float both = smoothstep(0.0, 0.15, min(pFrac, tFrac));
+            occ = mix(mix(occ, occPU, alpha), max(occ, occPU), both);
+        }
+    }
+
+    tintLoss /= max(unblockedWeight, 1e-6);
+    float vis = 1.0 - occ;
     waterHit = vis * tintLoss.a;
     return vis * saturate(1.0 - tintLoss.rgb);
 #endif

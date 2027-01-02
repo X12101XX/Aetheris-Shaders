@@ -16,6 +16,7 @@
 #include "/lib/lighting/pbr.glsl"
 #include "/lib/lighting/voxel.glsl"
 #ifndef DIMENSION_NETHER
+#include "/lib/util/shadow_grid.glsl"
 #include "/lib/atmosphere/clouds.glsl"
 #include "/lib/lighting/shadows.glsl"
 #include "/lib/lighting/shadow_history.glsl"
@@ -270,8 +271,8 @@ void main() {
 #endif
     vec3 shadowTrans = vec3(1.0);
     if (!isHand && skyGate > 0.0) {
-        mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
-                                           float(shadowMapResolution));
+        mat4 shadowView = resolveStableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                                  float(shadowMapResolution));
         float playerOcclusion;
         // Thin two-sided grass/leaf quads stay sunlit on their backlit side;
         // solid blocks retain their true outward geometric normal.
@@ -285,8 +286,10 @@ void main() {
         );
         shadowMask = 1.0 - playerOcclusion;
         // Near alpha carries player visibility. Values in [2,3] transport
-        // distant visibility through deferred7 until composite saves it.
-        float historyWeight = distantShadowWeight(feetPos, shadowView, shadowProjection);
+        // static shadow visibility through deferred7 until composite saves it.
+        float historyWeight = (matId == MAT_ENTITY)
+            ? 0.0
+            : shadowHistoryWeight(feetPos, shadowView, shadowProjection, playerOcclusion);
         if (historyWeight > 0.0 && shadowTrans.r == shadowTrans.g && shadowTrans.g == shadowTrans.b) {
             float vis = resolveObjectShadow(shadowTrans.r, feetPos, cameraPosition - previousCameraPosition,
                                             1.0, historyWeight, frameCounter);

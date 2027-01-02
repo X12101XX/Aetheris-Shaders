@@ -111,16 +111,18 @@ float getShadowDistortionJacobian(float f) {
 // in single texels, so even the nonlinear outer region never steps two blocks.
 mat4 stableShadowView(mat4 mv, mat4 proj, vec3 camera, float resolution) {
     vec2 pitch = (2.0 * SHADOW_SCALE / resolution) / vec2(proj[0][0], proj[1][1]);
-    // Bound the lever arm of solar rotation even at large coordinates.
-    // Match opposite tile edges modulo one texel, distributing the residual
-    // across the last eight blocks instead of jumping at the tile seam.
-    vec3 local = mod(camera + vec3(64.0, 0.0, 64.0), 128.0) - 64.0;
+    // Bound the lever arm of solar rotation even at large horizontal coordinates.
+    // Match opposite XZ tile edges modulo one texel across the last five blocks
+    // instead of jumping at the tile seam. Keep Y continuous without wrapping
+    // (Minecraft Y is bounded) so hovering at high altitude never hits a Y seam.
+    vec2 localXZ = mod(camera.xz + 64.0, 128.0) - 64.0;
+    vec3 local = vec3(localXZ.x, camera.y - 64.0, localXZ.y);
     vec2 light = (mat3(mv) * local).xy;
-    vec3 seam = 0.5 * sign(local) * smoothstep(vec3(56.0), vec3(64.0), abs(local));
-    for (int axis = 0; axis < 3; ++axis) {
-        vec2 span = mv[axis].xy * 128.0;
-        light -= seam[axis] * (span - floor(span / pitch + 0.5) * pitch);
-    }
+    vec2 seam = 0.5 * sign(localXZ) * smoothstep(vec2(59.0), vec2(64.0), abs(localXZ));
+    vec2 spanX = mv[0].xy * 128.0;
+    vec2 spanZ = mv[2].xy * 128.0;
+    light -= seam.x * (spanX - floor(spanX / pitch + 0.5) * pitch);
+    light -= seam.y * (spanZ - floor(spanZ / pitch + 0.5) * pitch);
     mv[3].xy = light - floor(light / pitch + 0.5) * pitch;
     return mv;
 }

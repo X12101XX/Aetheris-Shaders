@@ -8,7 +8,7 @@
 // ------------------------------------------------------------------------------
 // Iris Pipeline Constants (parsed directly by Iris)
 // ------------------------------------------------------------------------------
-const int   shadowMapResolution     = 1024;  // [1024 2048 3072 4096]
+const int   shadowMapResolution     = 2048;  // [1024 2048 3072 4096]
 const float shadowDistance          = 160.0; // [96.0 128.0 160.0 192.0 256.0]
 const float voxelDistance           = 64.0;
 const float sunPathRotation         = -35.0; // [-50.0 -40.0 -35.0 -25.0 -15.0 0.0 15.0 25.0 35.0]

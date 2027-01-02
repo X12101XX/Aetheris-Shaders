@@ -332,9 +332,10 @@ vec3 evaluateDirectPBR(
 ) {
     bool thinFoliage = (matId == MAT_LEAVES || matId == MAT_FOLIAGE);
     float geoNdotL = dot(geoN, L);
-    // Prevent procedural/LabPBR bump normals from leaking direct sunlight onto
-    // geometrically back-facing solid walls or ceiling mortar seams.
-    float geoGate = thinFoliage ? 1.0 : smoothstep(0.0, 0.05, geoNdotL);
+    // Prevent procedural/LabPBR bump normals and clamped grazing receiver-plane
+    // slopes (n.z <= 0.025) from leaking direct sunlight or diagonal shadow acne
+    // onto nearly parallel or back-facing solid walls.
+    float geoGate = thinFoliage ? 1.0 : smoothstep(0.025, 0.08, geoNdotL);
     float NdotL = max(dot(N, L), 0.0) * geoGate;
     float NdotV = max(dot(N, V), 1e-4);
 
@@ -372,8 +373,8 @@ vec3 evaluateDirectPBR(
             direct += sssTint * radiance * softShadow * mat.sss * (backScatter * 0.55 + wrapLight * 0.28) * INV_PI;
         } else {
             // Solid snow/ice/slime blocks must remain strictly occluded in shadow
-            // and never light up on back-facing shaded faces.
-            float solidWrap = smoothstep(-0.08, 0.28, geoNdotL);
+            // and never sample clamped grazing shadow slopes on back-facing faces.
+            float solidWrap = smoothstep(0.025, 0.32, geoNdotL);
             direct += sssTint * radiance * shadowTransmittance * mat.sss * solidWrap
                     * (backScatter * 0.42 + wrapLight * 0.24) * INV_PI;
         }

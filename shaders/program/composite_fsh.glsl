@@ -16,6 +16,7 @@
 #include "/lib/water/water.glsl"
 #include "/lib/water/thickness.glsl"
 #ifndef DIMENSION_NETHER
+#include "/lib/util/shadow_grid.glsl"
 #include "/lib/atmosphere/clouds.glsl"
 #include "/lib/lighting/raytrace.glsl"
 #endif
@@ -111,8 +112,8 @@ void resolveTranslucency(bool hasOverlay) {
     }
 
 #ifndef DIMENSION_NETHER
-    mat4 shadowView = stableShadowView(shadowModelView, shadowProjection, cameraPosition,
-                                       float(shadowMapResolution));
+    mat4 shadowView = resolveStableShadowView(shadowModelView, shadowProjection, cameraPosition,
+                                              float(shadowMapResolution));
     mat4 shadowInv = stableShadowInverse(shadowModelView, shadowView, shadowModelViewInverse);
 #endif
     vec4 transAlbedo = texture(colortex5, texcoord);
@@ -182,7 +183,7 @@ void resolveTranslucency(bool hasOverlay) {
         shadowVis = sampleTranslucentShadow(shadowtex1, shadowcolor1, frontFeet, worldGeoN,
                                             shadowView, shadowProjection, playerOcclusion);
     }
-    float historyWeight = distantShadowWeight(frontFeet, shadowView, shadowProjection);
+    float historyWeight = shadowHistoryWeight(frontFeet, shadowView, shadowProjection, playerOcclusion);
     if (historyWeight > 0.0 && directVis > 0.0) {
         shadowVis = resolveObjectShadow(shadowVis, frontFeet, cameraPosition - previousCameraPosition,
                                         -1.0, historyWeight, frameCounter);
