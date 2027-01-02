@@ -17,7 +17,9 @@
 #include "/lib/water/thickness.glsl"
 #ifndef DIMENSION_NETHER
 #include "/lib/util/shadow_grid.glsl"
+#ifndef DIMENSION_END
 #include "/lib/atmosphere/clouds.glsl"
+#endif
 #include "/lib/lighting/raytrace.glsl"
 #endif
 
@@ -27,7 +29,7 @@ uniform sampler2D colortex5;
 uniform sampler2D colortex6;
 uniform sampler2D colortex7;
 uniform sampler2D colortex13;
-#ifdef DIMENSION_OVERWORLD
+#if defined(DIMENSION_OVERWORLD) || defined(DIMENSION_END)
 uniform sampler2D colortex15;
 #endif
 uniform sampler2D depthtex0;
@@ -169,7 +171,7 @@ void resolveTranslucency(bool hasOverlay) {
 #elif defined(DIMENSION_END)
     float skyVis    = 1.0;
     float directVis = 1.0;
-    float ambScale  = INV_PI * 1.25;
+    float ambScale  = INV_PI * 1.15;
 #else
     float skyVis    = safePow(skyLight, 1.4);
     float directVis = skyVis;
@@ -311,7 +313,7 @@ void resolveTranslucency(bool hasOverlay) {
                 vec3 skyRefl = vec3(0.0);
                 if (voxelRT.a < 0.995 && worldRT.a < 0.995) {
                     skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, true, shadowVis * directVis) * skyVis;
-#ifndef DIMENSION_NETHER
+#if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
                     if (ssrWeight > 0.0 && worldRefl.y > 0.015 && skyVis > 0.08) {
                         vec4 reflClouds = renderFastCloudReflection(worldRefl, worldPos, atm, frameTimeCounter) * ssrWeight;
                         skyRefl = skyRefl * (1.0 - reflClouds.a) + reflClouds.rgb * skyVis;
@@ -494,6 +496,10 @@ void resolveTranslucency(bool hasOverlay) {
             vec3 lavaRefl = atm.netherLavaGlow * (0.06 + 0.18 * lavaProx);
             skyRefl = mix(lavaRefl, max(nSky, atm.ambientSky * 0.20 * INV_PI), smoothstep(-0.35, 0.40, worldRefl.y))
                     + voxelProbe * 0.14;
+#elif defined(DIMENSION_END)
+            vec3 eSky = min(computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, true), vec3(3.0));
+            vec3 eAmb = mix(atm.ambientGround * 0.42, atm.ambientSky * 0.55, worldRefl.y * 0.5 + 0.5) * INV_PI;
+            skyRefl = max(eSky, eAmb) + voxelProbe * 0.12;
 #else
             skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, false) * skyVis
                     + atm.ambientGround * 0.08 * (1.0 - skyVis)
@@ -523,7 +529,7 @@ void main() {
     vec4 overlay = texelFetch(colortex13, ivec2(gl_FragCoord.xy), 0);
     bool hasOverlay = any(greaterThan(overlay, vec4(0.0)));
     resolveTranslucency(hasOverlay);
-#ifdef DIMENSION_OVERWORLD
+#if defined(DIMENSION_OVERWORLD) || defined(DIMENSION_END)
     // Opaque particles may be drawn before water. Only attenuate those
     // behind the water surface, leaving foreground smoke and sparks intact.
     if (hasOverlay && isEyeInWater == 0) {

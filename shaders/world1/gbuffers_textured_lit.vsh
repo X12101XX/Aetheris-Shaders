@@ -1,2 +1,3 @@
-#version 330 compatibility
-#include "/program/vanilla/particle.vsh"
+#version 430 compatibility
+#define DIMENSION_END
+#include "/program/gbuffers_textured_vsh.glsl"

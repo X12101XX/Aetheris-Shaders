@@ -1,2 +1,3 @@
 #version 330 compatibility
-#include "/program/vanilla/textured.vsh"
+#define ENTITY_OVERLAY
+#include "/program/gbuffers_entities_vsh.glsl"

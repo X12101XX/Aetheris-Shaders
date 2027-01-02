@@ -16,6 +16,8 @@ screen.WORLD = World & Materials
 screen.WORLD.comment = Configure waving foliage, Auto-PBR, LabPBR support, micro-normals & ore glow.
 screen.NETHER = Fantasy Nether
 screen.NETHER.comment = Configure 5-biome fantasy Nether atmosphere, 3D volumetric cavern mist & bioluminescence.
+screen.END = Deep-Space End
+screen.END.comment = Configure low-purple deep-space solitude aesthetics, orbital void mist & starlight mood in The End.
 screen.POST = Post-Processing & Color
 screen.POST.comment = Configure TAA, sharpening, HDR bloom, filmic tone mapping & color grading.
 
@@ -119,6 +121,17 @@ option.NETHER_BIOME_ATMOSPHERE = 5-Biome Fantasy Atmosphere
 option.NETHER_BIOME_ATMOSPHERE.comment = Smoothly adapts Nether lighting, mist & sky across Wastes, Crimson, Warped, Soul Sand Valley & Basalt Deltas.
 option.NETHER_BIOLUMINESCENCE = Bioluminescent Flora & Astral Veils
 option.NETHER_BIOLUMINESCENCE.comment = Adds pulsing bioluminescent veins on Crimson/Warped stems, glowing fungal accents, vivid spores & ethereal sky ribbons.
+
+option.END_BRIGHTNESS = End Starlight Brightness
+option.END_BRIGHTNESS.comment = Adjusts overall direct starlight, cool orbital fill, and deep-space sky luminance in The End.
+option.END_FOG_DENSITY = End Void Mist Density
+option.END_FOG_DENSITY.comment = Controls the density of subtle deep-space void mist and distant island horizon dissolve in The End.
+option.END_VOID_MIST = 3D Orbital Void Mist
+option.END_VOID_MIST.comment = Raymarches delicate slate-cyan 3D abyssal mist drifting beneath floating islands. Disable for lightweight analytical haze.
+option.END_SPACE_ATMOSPHERE = Deep-Space Orbital Atmosphere
+option.END_SPACE_ATMOSPHERE.comment = Enables subtle interstellar dust bands, restrained steel-cyan orbital light veils, and pale amber space accents.
+option.END_BLACKHOLE = Gargantua Black Hole
+option.END_BLACKHOLE.comment = Renders the gravitationally lensed Gargantua black hole centerpiece in The End sky; disable for a stark deep-space eclipse.
 
 option.TAA_ENABLED = Temporal Anti-Aliasing (TAA)
 option.CAS_SHARPENING = Adaptive Sharpening (CAS)

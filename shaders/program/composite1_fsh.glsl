@@ -11,7 +11,7 @@
 #include "/lib/util/space.glsl"
 #include "/lib/util/hand.glsl"
 #include "/lib/atmosphere/sky.glsl"
-#ifndef DIMENSION_NETHER
+#if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
 #include "/lib/util/shadow_grid.glsl"
 #include "/lib/atmosphere/clouds.glsl"
 #endif
@@ -25,7 +25,7 @@ uniform sampler2D colortex0;
 uniform sampler2D colortex2;
 uniform sampler2D colortex3;
 uniform sampler2D depthtex0;
-#ifndef DIMENSION_NETHER
+#if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
 uniform sampler2D shadowtex0;
 uniform sampler2D shadowtex1;
 uniform sampler2D shadowcolor0;
@@ -33,7 +33,7 @@ uniform sampler2D shadowcolor0;
 
 uniform mat4 gbufferProjectionInverse;
 uniform mat4 gbufferModelViewInverse;
-#ifndef DIMENSION_NETHER
+#if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
 uniform mat4 shadowModelView;
 uniform mat4 shadowProjection;
 #endif
@@ -168,7 +168,7 @@ float integrateHeightFog(float startY, float rayDirY, float dist, float refY, fl
     return lenBelow + lenAbove * exp(-falloff * hMin) * aboveFactor;
 }
 
-#ifndef DIMENSION_NETHER
+#if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
 // Distort pre-projected orthographic shadow-clip position into shadow screen UVZ
 vec3 shadowClipToScreen(vec3 shadowClipPos) {
     float factor = getShadowDistortionFactor(shadowClipPos.xy);
@@ -515,7 +515,7 @@ vec3 computeVolumetricLight(
 #endif
 #endif
 }
-#endif // !DIMENSION_NETHER
+#endif // !DIMENSION_NETHER && !DIMENSION_END
 
 #ifdef DIMENSION_NETHER
 // ------------------------------------------------------------------------------
@@ -651,6 +651,122 @@ void applyNetherVolumetricAtmosphere(
 }
 #endif // DIMENSION_NETHER
 
+#ifdef DIMENSION_END
+// ------------------------------------------------------------------------------
+// Deep-Space Orbital Void Mist & Seamless Horizon Dissolve (Low-Purple Xuan-Cyan)
+// Vacuum-clear foreground with delicate 3D drifting abyssal mist beneath floating
+// island elevation (Y < 56) and seamless render-border dissolve into deep space.
+// Falls back to fast closed-form analytical haze when END_VOID_MIST is OFF.
+// ------------------------------------------------------------------------------
+void applyEndVoidAtmosphere(
+    inout vec3 color,
+    vec3 rayDirWorld,
+    float maxDist,
+    vec3 horizonFogCol,
+    vec3 exactSkyCol,
+    AtmosphereParams atm,
+    float dither
+) {
+    float effDensity = float(END_FOG_DENSITY);
+    float borderFog  = smoothstep(far * 0.68, far * 0.96, maxDist);
+    if (effDensity <= 0.001) {
+        color = mix(color, exactSkyCol, borderFog);
+        return;
+    }
+
+    float eb       = float(END_BRIGHTNESS);
+    float cosKey   = dot(rayDirWorld, atm.lightDir);
+    float starMie  = phaseHG(cosKey, 0.52);
+    vec3  voidTint = mix(atm.fogColor, horizonFogCol, 0.45);
+    vec3  scatterGlow = atm.directColor * (starMie * 0.014);
+#ifdef END_SPACE_ATMOSPHERE
+    float horizBelt = exp(-abs(rayDirWorld.y) * 6.2);
+    scatterGlow += vec3(0.010, 0.016, 0.024) * horizBelt * eb;
+#endif
+
+    // Clean deep-space vacuum base extinction keeps foreground islands crisp & unwashed
+    float baseExtinct = 0.00085 * effDensity;
+
+#ifdef END_VOID_MIST
+    float marchDist = min(maxDist, min(far * 0.96, 192.0));
+    if (marchDist > 0.05) {
+        const int END_STEPS = 10;
+        const float INV_STEPS = 1.0 / float(END_STEPS);
+        const float noiseRes = float(noiseTextureResolution);
+        float tAnim = mod(frameTimeCounter, 3600.0);
+        vec3 drift1 = vec3(tAnim * 0.06, -tAnim * 0.025, tAnim * 0.045);
+        vec3 drift2 = vec3(-tAnim * 0.045, tAnim * 0.020, -tAnim * 0.065);
+
+        float transmittance = 1.0;
+        vec3 inScatter = vec3(0.0);
+
+        for (int i = 0; i < END_STEPS; i++) {
+            if (transmittance < 0.03) break;
+            float f0 = float(i) * INV_STEPS;
+            float f1 = float(i + 1) * INV_STEPS;
+            float s0 = mix(f0, f0 * f0, 0.54);
+            float s1 = mix(f1, f1 * f1, 0.54);
+            float t0 = marchDist * s0;
+            float t1 = marchDist * s1;
+            float dt = t1 - t0;
+            if (dt <= 1e-4) continue;
+            float t = mix(t0, t1, dither);
+
+            vec3 wPos = cameraPosition + rayDirWorld * t;
+            float nearRamp   = smoothstep(14.0, 44.0, t);
+            float abyssBand  = smoothstep(66.0, 26.0, wPos.y);
+            float islandBand = exp(-abs(wPos.y - 52.0) * 0.055);
+
+            float mistDens = 0.0;
+            if (nearRamp > 0.01 && (abyssBand > 0.02 || islandBand > 0.05)) {
+                vec3 mp1 = wPos * vec3(0.016, 0.042, 0.016) + drift1;
+                float n1 = smoothTexNoise3D(noisetex, mp1, noiseRes);
+                float wisp = n1;
+                if (t < 110.0) {
+                    float n2 = smoothTexNoise3D(noisetex, wPos * vec3(0.036, 0.072, 0.036) + drift2, noiseRes);
+                    wisp = mix(n1, n2, 0.34 * smoothstep(110.0, 42.0, t));
+                }
+                mistDens = smoothstep(0.42, 0.88, wisp)
+                         * (0.00095 * islandBand + 0.0028 * abyssBand)
+                         * effDensity * nearRamp;
+            }
+
+            float stepDens = baseExtinct * (0.45 + 0.55 * nearRamp + 0.65 * abyssBand) + mistDens;
+            vec3 stepCol = mix(voidTint, vec3(0.0022, 0.0052, 0.0105) * eb, abyssBand * 0.55)
+                         + scatterGlow * (0.45 + 0.55 * islandBand);
+
+            float stepTrans = exp(-stepDens * dt);
+            inScatter += transmittance * stepCol * (1.0 - stepTrans);
+            transmittance *= stepTrans;
+        }
+
+        if (maxDist > marchDist) {
+            float remDist  = maxDist - marchDist;
+            float startY   = cameraPosition.y + rayDirWorld.y * marchDist;
+            float abyssInt = integrateHeightFog(startY, rayDirWorld.y, remDist, 54.0, 0.022);
+            float remOpt   = baseExtinct * (0.55 * remDist + 0.45 * abyssInt);
+            float remTrans = exp(-remOpt);
+            inScatter += transmittance * (voidTint + scatterGlow * 0.35) * (1.0 - remTrans);
+            transmittance *= remTrans;
+        }
+
+        color = color * transmittance + inScatter;
+        color = mix(color, exactSkyCol, borderFog);
+    } else {
+        color = mix(color, exactSkyCol, borderFog);
+    }
+#else
+    // Fast closed-form analytical deep-space void haze fallback (LOW preset)
+    float abyssInt = integrateHeightFog(cameraPosition.y, rayDirWorld.y, maxDist, 54.0, 0.024);
+    float optDepth = baseExtinct * (0.52 * maxDist + 0.65 * abyssInt);
+    float expFog   = 1.0 - exp(-optDepth);
+    vec3 analCol   = voidTint + scatterGlow * 0.40;
+    float totalFog = saturate(max(expFog, borderFog));
+    color = mix(color, mix(analCol, exactSkyCol, borderFog), totalFog);
+#endif
+}
+#endif // DIMENSION_END
+
 void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     int material = materialAt(colortex2, pixel);
@@ -669,12 +785,17 @@ void main() {
     float playerVis;
     vec3 color = sampleHeatDistortedScene(texcoord, depth, isSky, isHand, playerVis);
 
+#ifdef DIMENSION_END
+    vec3 endLightView = dot(shadowLightPosition, shadowLightPosition) > 0.01 ? shadowLightPosition : sunPosition;
+    vec3 sunDir  = viewDirToWorld(safeNormalize(endLightView), gbufferModelViewInverse);
+#else
     vec3 sunDir  = viewDirToWorld(safeNormalize(sunPosition), gbufferModelViewInverse);
+#endif
     vec3 moonDir = viewDirToWorld(safeNormalize(moonPosition), gbufferModelViewInverse);
     AtmosphereParams atm = computeAtmosphereParams(sunDir, moonDir, rainStrength, thunderStrength);
     atm = applyNetherBiomeMood(atm, fogColor);
 
-#ifndef DIMENSION_NETHER
+#if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
     vec3 fogGodrays = vec3(0.0);
     bool integratedVL = false;
     float sunVis = (!isSky && !isHand && isEyeInWater == 0) ? forwardSunVisibility(worldDir, atm) : 1.0;
@@ -709,12 +830,17 @@ void main() {
                 horizonFogCol = computeSkyColor(horizonDir, atm, frameTimeCounter, moonPhase, false);
                 vec3 exactSkyCol = computeSkyColor(worldDir, atm, frameTimeCounter, moonPhase, false);
                 applyNetherVolumetricAtmosphere(color, worldDir, dist, horizonFogCol, exactSkyCol, atm, dither);
+#elif defined(DIMENSION_END)
+                vec3 horizonDir = safeNormalize(vec3(worldDir.x, 0.0, worldDir.z));
+                horizonFogCol = computeSkyColor(horizonDir, atm, frameTimeCounter, moonPhase, false);
+                vec3 exactSkyCol = computeSkyColor(worldDir, atm, frameTimeCounter, moonPhase, false);
+                applyEndVoidAtmosphere(color, worldDir, dist, horizonFogCol, exactSkyCol, atm, dither);
 #else
                 // At altitude the render boundary is well below the horizon.
                 horizonFogCol = computeSkyColor(worldDir, fogAtm, frameTimeCounter, moonPhase, false, sunVis);
 #endif
             }
-#ifndef DIMENSION_NETHER
+#if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
 #ifdef VOLUMETRIC_FOG
             if (FOG_DENSITY > 0.001) {
                 applyUnifiedVolumetricFog(color, fogGodrays, worldDir, dist, isSky, horizonFogCol, fogAtm, dither);
@@ -752,7 +878,7 @@ void main() {
     // 2. Terrain-Occluded 3D Volumetric Clouds (Overworld Flying In/Above Clouds!)
     // Zero-cost 3-op skip for 99% of ground pixels; soft mountain depth feathering!
     // --------------------------------------------------------------------------
-#ifndef DIMENSION_NETHER
+#if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
 #ifdef VOLUMETRIC_CLOUDS
     if (!isHand && !isSky && isEyeInWater == 0) {
         if (rayMightHitClouds(worldDir, cameraPosition, dist, atm.rainFactor)) {

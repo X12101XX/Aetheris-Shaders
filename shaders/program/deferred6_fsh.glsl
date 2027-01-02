@@ -17,7 +17,9 @@
 #include "/lib/lighting/voxel.glsl"
 #ifndef DIMENSION_NETHER
 #include "/lib/util/shadow_grid.glsl"
+#ifndef DIMENSION_END
 #include "/lib/atmosphere/clouds.glsl"
+#endif
 #include "/lib/lighting/shadows.glsl"
 #include "/lib/lighting/shadow_history.glsl"
 #endif
@@ -150,14 +152,10 @@ void main() {
         vec3 worldRay = viewDirToWorld(viewRay, gbufferModelViewInverse);
 
         vec3 skyCol = computeSkyColor(worldRay, atm, frameTimeCounter, moonPhase, true);
-#ifdef DIMENSION_NETHER
+#if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
         vec3 finalSky = skyCol;
 #else
-#ifdef DIMENSION_END
-        vec3 skyHaze = vec3(0.0);
-#else
         vec3 skyHaze = computeSkyColor(worldRay, atm, frameTimeCounter, moonPhase, false);
-#endif
         vec4 clouds = renderVolumetricClouds(worldRay, cameraPosition, atm, frameTimeCounter, dither, 4000.0, lightningBoltPosition, skyHaze);
         vec3 finalSky = skyCol * (1.0 - clouds.a) + clouds.rgb;
 #endif
@@ -371,8 +369,12 @@ void main() {
     // --------------------------------------------------------------------------
     // 4. Hemispherical Sky Ambient (Gated by Ray-Traced Sky Visibility in Caves!)
     // --------------------------------------------------------------------------
-#if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
+#ifdef DIMENSION_NETHER
     float skyVis = 1.0;
+#elif defined(DIMENSION_END)
+    // Minecraft's End has no vanilla skyLight; use ray-traced sky visibility so
+    // open orbital islands receive full starlight while enclosed End City interiors stay moody.
+    float skyVis = isHand ? 1.0 : mix(0.30, 1.0, skyRTVis);
 #else
     // Blend vanilla skyLight with RT sky visibility so sealed caves & geodes stay truly dark
     float skyVisVanilla = safePow(skyLight, 1.48);
@@ -389,8 +391,9 @@ void main() {
 #endif
 
 #ifdef DIMENSION_END
+    // Restrained Lone Trail silver-amber counter-bounce sculpting shadow sides of ruins & pillars
     float bounceDirFactor = saturate(dot(worldSurfN, -atm.lightDir) * 0.5 + 0.5);
-    vec3 bounceFill = atm.directColor * 0.042 * bounceDirFactor;
+    vec3 bounceFill = vec3(0.92, 0.90, 0.84) * (0.075 * float(END_BRIGHTNESS)) * bounceDirFactor;
 #else
     float bounceDirFactor = saturate(dot(worldSurfN, -atm.lightDir) * 0.5 + 0.5) * atm.dayFactor;
     vec3 bounceFill = atm.directColor * 0.014 * bounceDirFactor * skyVis;
@@ -399,7 +402,7 @@ void main() {
 #ifdef DIMENSION_NETHER
     vec3 minAmbient = vec3(0.004, 0.002, 0.003) * float(NETHER_BRIGHTNESS);
 #elif defined(DIMENSION_END)
-    vec3 minAmbient = vec3(0.022, 0.018, 0.042) * float(END_BRIGHTNESS);
+    vec3 minAmbient = vec3(0.008, 0.013, 0.022) * float(END_BRIGHTNESS);
 #else
     vec3 minAmbient = vec3(0.0022, 0.0030, 0.0052) * (1.0 - skyVis * 0.85);
 #endif
@@ -411,6 +414,18 @@ void main() {
     vec3 F0 = computeF0(mat);
     vec3 ambSpecF = fresnelSchlickRoughness(NdotV, F0, mat.roughness);
     ambientLight += ambSpecF * (atm.ambientSky * skyVis + minAmbient) * (0.20 * INV_PI * combinedAO);
+#ifdef DIMENSION_END
+    // Crisp cold steel-silver orbital sheen & edge contour on dark volcanic obsidian pillars
+    if (!isHand && matId == MAT_POLISHED && luminance(mat.albedo) < 0.08) {
+        float obsFresnel = safePow(saturate(1.0 - NdotV), 3.4);
+        float obsRim     = pow5(saturate(1.0 - NdotV));
+        float obsKey     = 0.48 + 0.52 * saturate(dot(worldSurfN, atm.lightDir) * 0.5 + 0.5);
+        // Subtle crystalline facet visibility so dark obsidian retains texture without flattening into grey
+        float obsTexGrain = 0.45 + 0.95 * sqrt(saturate(luminance(mat.albedo) * 14.0));
+        ambientLight += vec3(0.010, 0.014, 0.022) * float(END_BRIGHTNESS) * (obsTexGrain * (0.15 + 0.85 * skyVis) * combinedAO);
+        ambientLight += vec3(0.16, 0.23, 0.34) * float(END_BRIGHTNESS) * ((obsFresnel * 0.28 + obsRim * 0.48) * obsKey * combinedAO);
+    }
+#endif
 
     // --------------------------------------------------------------------------
     // 5. Pure Ray-Traced True-Colored Blocklight & Multi-Bounce Diffuse GI
@@ -496,7 +511,12 @@ void main() {
             vec3 emitTint = shapedEmit;
             if (matId == MAT_EMISSIVE_WARM)       emitTint *= vec3(1.18, 0.86, 0.50);
             else if (matId == MAT_EMISSIVE_COOL)  emitTint *= vec3(0.72, 1.08, 1.24);
-            else if (matId == MAT_EMISSIVE_MAGIC) emitTint *= vec3(1.14, 0.78, 1.36);
+            else if (matId == MAT_EMISSIVE_MAGIC) {
+                // Keep neutral ivory-white cores (End Rods, Pearlescent, Chorus blooms) crisp & clean
+                // while preserving violet tint on genuinely saturated arcane blocks (Amethyst, Crying Obsidian).
+                float magSat = (maxOf(mat.albedo) - minOf(mat.albedo)) / max(maxOf(mat.albedo), 1e-4);
+                emitTint *= mix(vec3(1.00, 0.99, 0.97), vec3(1.14, 0.78, 1.36), smoothstep(0.14, 0.42, magSat));
+            }
             // Calibrated spectral body + luminous core without blowing out into white under high auto-exposure
             emissiveLight = emitTint * (mat.emission * 1.25 + sq(mat.emission) * 1.35) * emScale;
         }

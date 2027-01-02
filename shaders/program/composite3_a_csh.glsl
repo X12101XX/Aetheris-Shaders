@@ -67,7 +67,13 @@ void main() {
     }
 
     // 1. Percentile-trimmed weighted average log2 luminance
+#ifdef DIMENSION_END
+    // Deep-space vacuum sky naturally fills ~40-60% of exterior End views;
+    // raise lower trim so ink-black space never pumps exposure into island whiteout.
+    float lowCut  = float(totalW) * 0.48;
+#else
     float lowCut  = float(totalW) * 0.38;
+#endif
     float highCut = float(totalW) * float(AUTO_EXP_HIGH_PERCENTILE);
     float cum = 0.0;
     float trimLogSum = 0.0;
@@ -91,7 +97,7 @@ void main() {
     float trimmedLuma = exp2(clamp(trimmedLogL, LOG_LUMA_MIN, LOG_LUMA_MAX));
     avgLogLuma = trimmedLogL;
 
-    // 2. Calibrated key value (keeps daytime clouds radiant & sky vivid; caves & Nether moody!)
+    // 2. Calibrated key value (keeps daytime clouds radiant & sky vivid; caves, Nether & End balanced!)
 #ifdef DIMENSION_NETHER
     float keyBase   = 0.24;
     float minExp    = 0.32;
@@ -99,6 +105,13 @@ void main() {
     float overKnee  = 2.20;
     float guardRef  = 1.85;
     float scotopicShift = mix(0.72, 1.05, smoothstep(-5.5, 0.5, trimmedLogL));
+#elif defined(DIMENSION_END)
+    float keyBase   = 0.22;
+    float minExp    = 0.62;
+    float maxExp    = 1.48;
+    float overKnee  = 2.65;
+    float guardRef  = 2.10;
+    float scotopicShift = mix(0.78, 1.04, smoothstep(-5.5, 0.0, trimmedLogL));
 #else
     float keyBase   = 0.50;
     float minExp    = 0.78;

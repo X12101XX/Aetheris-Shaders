@@ -1,4 +1,4 @@
-#version 330 compatibility
+#version 430 compatibility
 /* RENDERTARGETS: 0 */
-#define VANILLA_FOG_DENSITY 0.005
-#include "/program/vanilla/composite1_fsh.glsl"
+#define DIMENSION_END
+#include "/program/composite1_fsh.glsl"

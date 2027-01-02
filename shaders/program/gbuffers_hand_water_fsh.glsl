@@ -79,10 +79,10 @@ void main() {
     float ndl = saturate(dot(worldN, atm.lightDir) * 0.75 + 0.25);
     vec3 lighting = (hemi * 1.10 + atm.directColor * ndl * 0.78) * INV_PI
                   + voxelProbe * 0.85
-                  + vec3(0.025) * float(END_BRIGHTNESS);
+                  + vec3(0.010, 0.015, 0.024) * float(END_BRIGHTNESS);
     vec3 rimEnv = atm.ambientSky * 0.52;
 #ifdef END_BLACKHOLE
-    rimEnv += vec3(0.54, 0.44, 0.76) * saturate(dot(worldN, getEndBlackHoleDir()) * 0.5 + 0.5) * float(END_BRIGHTNESS) * 0.35;
+    rimEnv += vec3(0.42, 0.56, 0.74) * saturate(dot(worldN, getEndBlackHoleDir()) * 0.5 + 0.5) * float(END_BRIGHTNESS) * 0.30;
 #endif
 #else
     float skyVis = safePow(lmcoord.y, 1.35);

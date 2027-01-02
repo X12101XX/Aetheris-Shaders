@@ -1,3 +1,4 @@
-#version 330 compatibility
+#version 430 compatibility
 /* RENDERTARGETS: 5,6,7 */
-#include "/program/vanilla/gbuffer_water_fsh.glsl"
+#define DIMENSION_END
+#include "/program/gbuffers_water_fsh.glsl"

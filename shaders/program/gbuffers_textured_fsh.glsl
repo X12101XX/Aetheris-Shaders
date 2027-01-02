@@ -61,7 +61,7 @@ void main() {
 #ifdef DIMENSION_END
     vec3 lighting = (atm.ambientSky * 0.95 + atm.directColor * 0.45) * INV_PI
                   + voxelProbe * 0.85
-                  + vec3(0.020) * float(END_BRIGHTNESS);
+                  + vec3(0.008, 0.012, 0.020) * float(END_BRIGHTNESS);
 #elif defined(DIMENSION_NETHER)
     float isDarkSmoke = (1.0 - smoothstep(0.10, 0.30, sat)) * (1.0 - smoothstep(0.16, 0.46, lum));
     albedo = mix(albedo, max(albedo, vec3(0.09, 0.09, 0.11)), isDarkSmoke * 0.72);

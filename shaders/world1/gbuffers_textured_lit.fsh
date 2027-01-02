@@ -1,3 +1,4 @@
-#version 330 compatibility
+#version 430 compatibility
 /* RENDERTARGETS: 13 */
-#include "/program/vanilla/sprite_fsh.glsl"
+#define DIMENSION_END
+#include "/program/gbuffers_textured_lit_fsh.glsl"

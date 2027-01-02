@@ -76,7 +76,11 @@ void main() {
     vec3 halationAccum = halo.rgb * saturate(halo.a);
     float halEnergy = halationAccum.r + halationAccum.g + halationAccum.b;
     float warmth = smoothstep(0.22, 0.60, halationAccum.r / max(halEnergy, 1e-4));
+#ifdef DIMENSION_END
+    vec3 halTint = mix(vec3(0.86, 0.96, 1.10), vec3(1.36, 0.52, 0.18), warmth);
+#else
     vec3 halTint = mix(vec3(0.96, 0.94, 1.12), vec3(1.40, 0.44, 0.14), warmth);
+#endif
     combined += halationAccum * halTint * 0.22;
 
     combined += anamorphicBloom(texcoord, resScale * texel.x, tight) * 0.15;

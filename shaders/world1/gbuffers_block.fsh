@@ -1,4 +1,4 @@
-#version 330 compatibility
+#version 430 compatibility
 /* RENDERTARGETS: 0,1,2,3 */
 #define DIMENSION_END
 #include "/program/gbuffers_block_fsh.glsl"

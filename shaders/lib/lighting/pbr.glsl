@@ -93,11 +93,17 @@ vec4 generateAutoPBR(vec3 albedoSrgb, int matId) {
         poroSSS = 0.0;
     } else if (matId == MAT_POLISHED) {
         // Dark volcanic glass (obsidian, polished blackstone, smooth basalt):
-        // Refined sleek obsidian gloss (smoothness 0.64-0.74, dielectric F0 0.055) so it reflects
-        // surroundings naturally via hybrid RT+SSR without looking like a fake bright blue mirror!
+        // Refined sleek obsidian gloss so it reflects surroundings naturally via hybrid RT+SSR
+        // without looking like a fake bright blue mirror; in The End, sharpen obsidian glass polish
+        // so pillars reflect the deep-space cosmos and show crisp orbital grazing contours.
         float obsidianGlass = smoothstep(0.24, 0.07, lum);
+#ifdef DIMENSION_END
+        smoothness = clamp(mix(0.56 + lum * 0.22, 0.72 + lum * 0.28, obsidianGlass), 0.54, 0.82);
+        f0 = mix(0.058, 0.072, obsidianGlass);
+#else
         smoothness = clamp(mix(0.56 + lum * 0.24, 0.64 + lum * 0.34, obsidianGlass), 0.54, 0.78);
         f0 = mix(0.058, 0.055, obsidianGlass);
+#endif
         poroSSS = 0.03;
     } else if (matId == MAT_ICE) {
         smoothness = 0.86;

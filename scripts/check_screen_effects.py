@@ -187,23 +187,112 @@ void main() {
 
 
 def check_end(ctx):
-    scene = Screen(ctx, "world1/deferred1.fsh", size=(16, 8))
-    scene.fill("depthtex0", 1.0)
-    scene.fill("colortex0", 0.02, 0.01, 0.03)
-    scene.fill("colortex2", 0, 0, 1/255, 1)
-    sky = array("f", scene.draw())
-    assert all(isclose(r, 0.02, abs_tol=1e-6) for r in sky[::4]), sky[:4]
-    scene.fill("colortex2", 0)
-    dust = array("f", scene.draw())[::4]
-    assert max(dust) - min(dust) > 0.001 and min(dust) > 0
-    scene.fill("depthtex0", 0.95)
-    scene.fill("colortex1", 0.5, 1, 0.5, 1)
-    scene.fill("colortex0", 0.2, 0.1, 0.4)
-    ambient = array("f", scene.draw())
-    scene.fill("colortex3", 0, 0, 0, 1)
-    emissive = array("f", scene.draw())
-    assert 0.035 < ambient[0] < 0.08 and isclose(emissive[0], 0.2, abs_tol=1e-6)
-    print("PASS End skybox, fallback sky, ambient and full-bright material")
+    # 1. Verify world1/begin.csh maintains ShadowGridState SSBO2 for world-locked End shadows
+    end_begin = ctx.compute_shader(preprocess(str(ROOT / "world1/begin.csh")).replace("compatibility", "core"))
+    sg_buf = ctx.buffer(bytes(64))
+    sg_buf.bind_to_storage_buffer(2)
+    ident = tuple(float(i % 5 == 0) for i in range(16))
+    sp = (1.0 / 160.0, 0, 0, 0, 0, 1.0 / 160.0, 0, 0, 0, 0, -1.0 / 256.0, 0, 0, 0, 0, 1.0)
+    end_begin["shadowModelView"].value = ident
+    end_begin["shadowProjection"].value = sp
+    end_begin["cameraPosition"].value = (12.5, 64.0, -8.25)
+    end_begin["previousCameraPosition"].value = (12.5, 64.0, -8.25)
+    end_begin["frameCounter"].value = 1
+    end_begin.run(1, 1, 1)
+    ctx.memory_barrier()
+    assert unpack("2f2I", sg_buf.read()[:16])[2] == 1, "world1/begin.csh did not initialize ShadowGridState"
+
+    def draw_screen(screen):
+        for name, tex in screen.textures.items():
+            tex.use(screen.program[name].value)
+        return screen.draw()
+
+    # 2. Dedicated End HDR sky & low-purple Xuan-cyan palette (with & without black hole / atmosphere)
+    for ov in ({}, {"END_BLACKHOLE": False}, {"END_SPACE_ATMOSPHERE": False}):
+        sky_s = Screen(ctx, "world1/deferred6.fsh", ov, size=(16, 8))
+        sky_s.output = ctx.framebuffer([ctx.texture((16, 8), 4, dtype="f4") for _ in range(4)])
+        sky_s.fill("depthtex0", 1.0)
+        sky_s.program["shadowLightPosition"].value = (0.0, 81.9, -57.4)
+        # Look straight up at zenith (y = +1 via modelViewInverse) -> clean ink-black Xuan-cyan, zero purple!
+        sky_s.program["gbufferModelViewInverse"].value = (1,0,0,0, 0,0,-1,0, 0,1,0,0, 0,0,0,1)
+        px = array("f", draw_screen(sky_s))
+        r_med = sorted(px[0::4])[len(px)//8]
+        g_med = sorted(px[1::4])[len(px)//8]
+        b_med = sorted(px[2::4])[len(px)//8]
+        assert 0.0 < r_med < g_med < b_med < 0.08, (ov, r_med, g_med, b_med)
+
+    # 3. End Stone diffuse/shadow contrast, enclosed interior skyRTVis, 3D RT colored light, End Rod & Obsidian
+    def6 = Screen(ctx, "world1/deferred6.fsh")
+    def6.output = ctx.framebuffer([ctx.texture((1, 1), 4, dtype="f4") for _ in range(4)])
+    def6.fill("depthtex0", 0.95)
+    def6.fill("colortex5", 1, 1, 1, 1)
+    def6.program["shadowLightPosition"].value = (0.0, 81.9, -57.4)
+    def6.program["shadowModelView"].value = ident
+    def6.program["shadowProjection"].value = sp
+
+    def shade_end(mat_id, alb, norm_xy, pbr, sky_rt=1.0, shadow=1.0, rt=(0.0, 0.0, 0.0)):
+        def6.fill("colortex0", *alb, 1.0)
+        def6.fill("colortex1", norm_xy[0], norm_xy[1], norm_xy[0], norm_xy[1])
+        def6.fill("colortex2", 0.0, 0.0, mat_id / 255.0, 1.0)  # MC End has skyLight == 0
+        def6.fill("colortex3", *pbr)
+        def6.fill("colortex9", 0.0, 0.0, 0.0, sky_rt)
+        def6.fill("colortex11", *rt, 0.0)
+        def6.fill("shadowtex0", shadow)
+        def6.fill("shadowtex1", shadow)
+        return unpack("4f", draw_screen(def6))[:3]
+
+    # Upward +Y normal in octahedral encoding is (0.5, 1.0)
+    end_stone_lit = shade_end(0, (0.71, 0.73, 0.34), (0.5, 1.0), (0.18, 0.04, 0.18, 0.0), sky_rt=1.0, shadow=1.0)
+    end_stone_shd = shade_end(0, (0.71, 0.73, 0.34), (0.5, 1.0), (0.18, 0.04, 0.18, 0.0), sky_rt=1.0, shadow=0.0)
+    end_stone_int = shade_end(0, (0.71, 0.73, 0.34), (0.5, 1.0), (0.18, 0.04, 0.18, 0.0), sky_rt=0.0, shadow=0.0)
+    end_stone_rt  = shade_end(0, (0.71, 0.73, 0.34), (0.5, 1.0), (0.18, 0.04, 0.18, 0.0), sky_rt=0.0, shadow=0.0, rt=(10.0, 9.5, 9.0))
+    # Lit End Stone stays clean pale ivory (not dyed purple) with strong sunlit-vs-shadow separation
+    assert end_stone_lit[1] >= end_stone_lit[0] * 0.95 and end_stone_lit[2] < end_stone_lit[0], end_stone_lit
+    assert end_stone_lit[0] > end_stone_shd[0] * 4.0 and end_stone_shd[0] > 0.02, (end_stone_lit, end_stone_shd)
+    assert end_stone_int[0] < end_stone_shd[0] * 0.75 and end_stone_int[0] > 0.005, (end_stone_int, end_stone_shd)
+    assert end_stone_rt[0] > end_stone_int[0] + 1.8, (end_stone_rt, end_stone_int)
+
+    # Neutral ivory End Rod (MAT_EMISSIVE_MAGIC=10) stays crisp ivory-white (not dyed violet!)
+    end_rod = shade_end(10, (0.95, 0.95, 0.92), (0.5, 1.0), (0.80, 0.07, 0.0, 0.94), sky_rt=1.0, shadow=1.0)
+    assert end_rod[0] > 1.8 and (max(end_rod) - min(end_rod)) / max(end_rod) < 0.22, end_rod
+
+    # Obsidian grazing edge contour stays cool steel-blue (R < G < B) and reflects deep-space sky
+    obs_graz = shade_end(12, (0.02, 0.016, 0.03), (0.98, 0.5), (0.76, 0.072, 0.03, 0.0), sky_rt=1.0, shadow=0.0)
+    assert obs_graz[0] < obs_graz[1] < obs_graz[2], obs_graz
+
+    # 4. End Deep-Space Void Mist & Horizon Dissolve (3D mist & LOW analytical fallback)
+    for ov in ({}, {"END_VOID_MIST": False}):
+        fog_s = Screen(ctx, "world1/composite1.fsh", ov)
+        fog_s.program["shadowLightPosition"].value = (0.0, 81.9, -57.4)
+        fog_s.program["cameraPosition"].value = (0.0, 64.0, 0.0)
+        fog_s.program["far"].value = 192.0
+        fog_s.fill("colortex0", 0.50, 0.50, 0.50, 1.0)
+        fog_s.fill("colortex2", 0.0, 0.0, 0.0, 1.0)
+        # Foreground at ~10 blocks stays vacuum-clear
+        fog_s.fill("depthtex0", 1.0 - 0.05 / 10.0)
+        near = unpack("4f", draw_screen(fog_s))[:3]
+        assert all(abs(c - 0.50) < 0.04 for c in near), (ov, near)
+        # Render-distance boundary (~190 blocks) dissolves cleanly to low-purple deep-space horizon (R < G < B)
+        fog_s.fill("depthtex0", 1.0 - 0.05 / 190.0)
+        far_c = unpack("4f", draw_screen(fog_s))[:3]
+        assert far_c[0] < far_c[1] < far_c[2] < 0.06, (ov, far_c)
+
+    # 5. End Auto-Exposure (world1/composite3_a.csh) stays bounded [0.62, 1.48] under dark space sky
+    ae_cs = ctx.compute_shader(preprocess(str(ROOT / "world1/composite3_a.csh")).replace("compatibility", "core"))
+    ae_buf = ctx.buffer(bytes(512))
+    ae_buf.bind_to_storage_buffer(0)
+    # 55% deep-space sky (bin 6) + 45% sunlit End Stone (bin 36)
+    bins = [0] * 64
+    bins[6] = 5500
+    bins[36] = 4500
+    ae_buf.write(pack("64I4f4I", *bins, 1.0, 1.0, -2.0, 0.0, 0, 0, 0, 0))
+    ae_cs["frameTime"].value = 0.016
+    ae_cs.run(1, 1, 1)
+    ctx.memory_barrier()
+    adapted, target_exp, _, _ = unpack("4f", ae_buf.read()[256:272])
+    assert 0.62 <= adapted <= 1.48 and 0.62 <= target_exp <= 1.48, (adapted, target_exp)
+
+    print("PASS End dedicated pipeline: ShadowGridState, deep-space low-purple sky, End Stone/Rod/Obsidian, void mist & auto-exposure")
 
 
 def check_hand_mask(ctx):

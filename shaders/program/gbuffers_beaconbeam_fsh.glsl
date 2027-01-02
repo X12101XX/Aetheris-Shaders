@@ -19,7 +19,8 @@ void main() {
     vec3 lin = srgbToLinear(color.rgb);
     vec3 vivid = max(mix(vec3(luminance(lin)), lin, 1.24), vec3(0.0));
 #ifdef DIMENSION_END
-    vec3 beam = vivid;
+    // Full HDR pipeline in The End: restrained high-contrast orbital gateway / beacon beam
+    vec3 beam = mix(vec3(luminance(lin)), lin, 1.05) * (3.2 * EMISSIVE_INTENSITY);
 #else
     vec3 beam = vivid * (3.8 * EMISSIVE_INTENSITY);
 #endif

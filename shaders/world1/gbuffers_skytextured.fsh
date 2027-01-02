@@ -1,17 +1,12 @@
 #version 330 compatibility
-/* RENDERTARGETS: 0,2 */
-#include "/lib/settings.glsl"
-#include "/lib/util/math.glsl"
+/* RENDERTARGETS: 0 */
+// ==============================================================================
+// Aetheris Shaders — Textured Sky Pass FSH (Discarded so procedural sun/moon/End eclipse shine cleanly)
+// ==============================================================================
 
-uniform sampler2D gtexture;
-in vec2 texcoord;
-in vec4 glcolor;
-layout(location = 0) out vec4 outSky;
-layout(location = 1) out vec4 outMaterial;
+layout(location = 0) out vec4 outColor;
 
 void main() {
-    vec4 sky = texture(gtexture, texcoord) * glcolor;
-    if (sky.a < 0.01) discard;
-    outSky = vec4(srgbToLinear(sky.rgb), 1.0);
-    outMaterial = vec4(0.0, 0.0, float(MAT_SKY) / 255.0, 1.0);
+    discard;
+    outColor = vec4(0.0);
 }

@@ -42,7 +42,6 @@ const float centerDepthHalflife     = 1.0;
 #define EMISSIVE_INTENSITY 1.25      // [0.75 1.0 1.25 1.5 2.0]
 #define FIRE_EFFECTS
 #define LIGHTNING_EFFECTS
-#define END_BRIGHTNESS 1.0           // [0.6 0.8 1.0 1.25 1.5 1.8]
 
 // ------------------------------------------------------------------------------
 // Nether Fantasy Dimension
@@ -52,6 +51,15 @@ const float centerDepthHalflife     = 1.0;
 #define NETHER_VOLUMETRIC_MIST
 #define NETHER_BIOME_ATMOSPHERE
 #define NETHER_BIOLUMINESCENCE
+
+// ------------------------------------------------------------------------------
+// End Deep-Space Dimension
+// ------------------------------------------------------------------------------
+#define END_BRIGHTNESS 1.0           // [0.6 0.8 1.0 1.25 1.5 1.8]
+#define END_FOG_DENSITY 1.0          // [0.0 0.25 0.5 0.75 1.0 1.35 1.75]
+#define END_VOID_MIST
+#define END_SPACE_ATMOSPHERE
+#define END_BLACKHOLE
 
 // ------------------------------------------------------------------------------
 // Sky, Clouds & Volumetric Atmosphere
@@ -68,7 +76,6 @@ const float centerDepthHalflife     = 1.0;
 #define FOG_DENSITY 1.0              // [0.0 0.5 0.75 1.0 1.5 2.0]
 #define NIGHT_STARS
 #define NIGHT_AURORA
-#define END_BLACKHOLE
 
 // ------------------------------------------------------------------------------
 // Water & Hybrid Ray-Traced Reflections

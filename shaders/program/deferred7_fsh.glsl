@@ -18,7 +18,9 @@
 #include "/lib/water/water.glsl"
 #ifndef DIMENSION_NETHER
 #include "/lib/util/shadow_grid.glsl"
+#ifndef DIMENSION_END
 #include "/lib/atmosphere/clouds.glsl"
+#endif
 #include "/lib/lighting/raytrace.glsl"
 #endif
 
@@ -201,9 +203,9 @@ void main() {
                 vec3 upperCavern = max(netherSky, atm.ambientSky * 0.18 * INV_PI);
                 skyFallback = mix(lavaSeaRefl, upperCavern, reflUp);
 #elif defined(DIMENSION_END)
-                vec3 endSky = min(computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, effSmooth > 0.62), vec3(2.2));
+                vec3 endSky = min(computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, effSmooth > 0.58), vec3(3.2));
                 float reflUp = worldRefl.y * 0.5 + 0.5;
-                vec3 endBounce = mix(atm.ambientGround * 0.46, atm.ambientSky * 0.58, reflUp) * INV_PI;
+                vec3 endBounce = mix(atm.ambientGround * 0.42, atm.ambientSky * 0.55, reflUp) * INV_PI;
                 skyFallback = max(endSky, endBounce);
 #else
                 float skyVis = safePow(saturate(skyLight), 2.0);
@@ -228,7 +230,12 @@ void main() {
     vec3 reflRadiance = mix(envFallback, ssr.rgb, ssr.a);
     reflRadiance *= mix(0.54, 1.0, effSmooth);
     if (matId == MAT_POLISHED && pbrRaw.g < (229.5 / 255.0)) {
+#ifdef DIMENSION_END
+        // Preserve crisp full deep-space mirror sheen on dark volcanic obsidian pillars
+        if (luminance(trueAlbedo) >= 0.08) reflRadiance *= 0.88;
+#else
         reflRadiance *= 0.88;
+#endif
     }
 
     float emitProtect = 1.0 - saturate(mat.emission) * 0.88;

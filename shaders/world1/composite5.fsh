@@ -1,3 +1,4 @@
-#version 330 compatibility
+#version 430 compatibility
 /* RENDERTARGETS: 6 */
-#include "/program/vanilla/zero_fsh.glsl"
+#define DIMENSION_END
+#include "/program/composite5_fsh.glsl"

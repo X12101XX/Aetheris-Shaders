@@ -52,6 +52,8 @@ float getAutoExposureMultiplier(float fallbackExp) {
     if (isnan(ae) || isinf(ae) || ae <= 0.01) return fallbackExp;
 #ifdef DIMENSION_NETHER
     return clamp(ae, 0.32, 1.85);
+#elif defined(DIMENSION_END)
+    return clamp(ae, 0.62, 1.48);
 #else
     return clamp(ae, 0.38, 2.05);
 #endif

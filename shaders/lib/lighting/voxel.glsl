@@ -291,8 +291,14 @@ void classifyVoxelBlock(
             // Crying obsidian / respawn anchor dark solid body
             outAlbedoOcc = vec4(safeAlb, 1.00);
             outEmitRad   = vec4(violet * (7.2 * emMul), 1.00);
+        } else if (blockLightAttr < 0.5) {
+            // Chorus flower (vanilla light level 0): delicate restrained ivory-silver bloom glow
+            // so outer End chorus forests stay serene instead of flooding islands with neon violet
+            vec3 bloomCol = mix(vec3(0.76, 0.80, 0.94), hotHue, 0.22);
+            outAlbedoOcc = vec4(clamp(safeAlb, vec3(0.0), vec3(1.0)), 0.45);
+            outEmitRad   = vec4(bloomCol * (1.15 * emMul), 0.38);
         } else {
-            // Amethyst cluster / buds / chorus flower
+            // Amethyst cluster / buds
             float power = (blockLightAttr >= 4.5 || maxOf(hotSampleLin) > 0.35) ? 13.2 : 8.8;
             outAlbedoOcc = vec4(clamp(violet, vec3(0.0), vec3(1.0)), 0.45);
             outEmitRad   = vec4(violet * (power * emMul), 0.55);
@@ -300,11 +306,19 @@ void classifyVoxelBlock(
         return;
     }
     if (blockId == 10026) {
-        // Pearlescent Froglight / End Rod / Trial Spawner / Vault
-        vec3 col = mix(vec3(1.00, 0.86, 0.92), hotHue, 0.45);
-        bool isFull = (blockLightAttr >= 14.0);
-        outAlbedoOcc = vec4(clamp(col, vec3(0.0), vec3(1.0)), isFull ? 1.00 : 0.45);
-        outEmitRad   = vec4(col * ((isFull ? 9.5 : 12.8) * emMul), isFull ? 1.00 : 0.40);
+        // Pearlescent Froglight (15) / End Rod (14) / Trial Spawner / Vault
+        bool isFull   = (blockLightAttr >= 14.5);
+        bool isEndRod = (blockLightAttr >= 13.5 && blockLightAttr < 14.5);
+        if (isEndRod) {
+            // End Rod: slim luminous orbital ivory-white starlight emitter (never full cube, zero purple cast)
+            vec3 rodCol = mix(vec3(0.96, 0.97, 1.00), hotHue, 0.22);
+            outAlbedoOcc = vec4(clamp(rodCol, vec3(0.0), vec3(1.0)), 0.45);
+            outEmitRad   = vec4(rodCol * (12.2 * emMul), 0.38);
+        } else {
+            vec3 col = mix(vec3(1.00, 0.86, 0.92), hotHue, 0.45);
+            outAlbedoOcc = vec4(clamp(col, vec3(0.0), vec3(1.0)), isFull ? 1.00 : 0.45);
+            outEmitRad   = vec4(col * ((isFull ? 9.5 : 12.8) * emMul), isFull ? 1.00 : 0.40);
+        }
         return;
     }
     if (blockId == 10027) {
@@ -345,8 +359,13 @@ void classifyVoxelBlock(
     }
     if (blockId == 10016) {
         // End Portal / End Gateway
+#ifdef DIMENSION_END
+        outAlbedoOcc = vec4(vec3(0.18, 0.38, 0.56), 1.00);
+        outEmitRad   = vec4(vec3(0.36, 0.68, 0.94) * (7.2 * emMul), 1.00);
+#else
         outAlbedoOcc = vec4(vec3(0.32, 0.14, 0.65), 1.00);
         outEmitRad   = vec4(vec3(0.45, 0.22, 0.96) * (8.0 * emMul), 1.00);
+#endif
         return;
     }
     if (blockId == 10020) {
@@ -1125,7 +1144,11 @@ vec3 evaluateVoxelColoredLighting(
     vec3 originV = resolveVoxelRayOrigin(voxelAlbedoTex, feetPos, camPos, worldGeoN, 0.06, first);
     ivec3 startVC = ivec3(floor(originV));
     if (!inVoxelBounds(startVC)) {
+#ifdef DIMENSION_END
+        outSkyRTVis = 1.0;
+#else
         outSkyRTVis = skyLightHint;
+#endif
         return vec3(0.0);
     }
 
@@ -1166,6 +1189,12 @@ vec3 evaluateVoxelColoredLighting(
     vec3 skyAccum  = vec3(0.0);
     float skyVisAccum = 0.0;
 
+#ifdef DIMENSION_END
+    float hemiSkyGate = 1.0;
+#else
+    float hemiSkyGate = smoothstep(0.0, 0.08, skyLightHint);
+#endif
+
     for (int s = 0; s < hemiSamples && !solidEmitter && !stuckSolid; s++) {
         float u1 = fract(seedA + (float(s) + 0.5) / float(hemiSamples));
         float u2 = fract(seedB + float(s) * 0.61803398875);
@@ -1189,7 +1218,7 @@ vec3 evaluateVoxelColoredLighting(
             voxelFaceTex,
 #endif
             originV, rayDir, MAX_STEPS, useBounceCache,
-            lightDir, directColor * smoothstep(0.0, 0.08, skyLightHint), axis, first, hitSky, skyTrans
+            lightDir, directColor * hemiSkyGate, axis, first, hitSky, skyTrans
         );
         hemiAccum += rayRad;
 
@@ -1197,12 +1226,16 @@ vec3 evaluateVoxelColoredLighting(
 #ifdef DIMENSION_NETHER
             // Tiny deep volcanic cavern residual glow for escaping rays
             skyAccum += vec3(0.008, 0.003, 0.005) * float(NETHER_BRIGHTNESS) * skyTrans;
+#elif defined(DIMENSION_END)
+            // Deep-space orbital sky fill & true RT sky visibility (even though MC End has skyLight == 0)
+            vec3 sCol = mix(skyHorizon, skyZenith, safePow(saturate(rayDir.y), 0.72));
+            skyAccum += sCol * skyTrans;
+            skyVisAccum += luminance(skyTrans);
 #else
-            float skyGate = smoothstep(0.0, 0.08, skyLightHint);
-            if (skyGate > 0.001) {
+            if (hemiSkyGate > 0.001) {
                 vec3 sCol = mix(skyHorizon, skyZenith, safePow(saturate(rayDir.y), 0.72));
-                skyAccum += sCol * skyTrans * skyGate;
-                skyVisAccum += luminance(skyTrans) * skyGate;
+                skyAccum += sCol * skyTrans * hemiSkyGate;
+                skyVisAccum += luminance(skyTrans) * hemiSkyGate;
             }
 #endif
         }

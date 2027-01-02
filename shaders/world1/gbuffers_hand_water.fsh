@@ -1,5 +1,4 @@
-#version 330 compatibility
+#version 430 compatibility
 /* RENDERTARGETS: 14,2 */
-#define TRANSLUCENT_HAND
-layout(location = 1) out vec4 outHandMaterial;
-#include "/program/vanilla/sprite_fsh.glsl"
+#define DIMENSION_END
+#include "/program/gbuffers_hand_water_fsh.glsl"

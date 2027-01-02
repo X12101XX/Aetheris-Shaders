@@ -297,8 +297,13 @@ vec4 traceWorldShadowReflection(
     vec3 hitRad    = hitAlbedo * INV_PI * (atm.directColor * hitNdotL * 0.92 + hitAmb * 1.05 + vec3(0.06));
 
     // Distance fog blend on far ray-traced hits so reflections match aerial perspective
+#ifdef DIMENSION_END
+    float hitFog = 1.0 - exp(-hitT * 0.0014 * max(float(END_FOG_DENSITY), 0.15));
+    hitRad = mix(hitRad, atm.fogColor, saturate(hitFog * 0.55));
+#else
     float hitFog = 1.0 - exp(-hitT * 0.0032 * max(FOG_DENSITY, 0.25));
     hitRad = mix(hitRad, atm.fogColor, saturate(hitFog * 0.65));
+#endif
 
     // Smooth confidence falloff near shadow frustum edges & distance bounds
     vec2 edge = smoothstep(vec2(0.005), vec2(0.06), hitSC.xy)

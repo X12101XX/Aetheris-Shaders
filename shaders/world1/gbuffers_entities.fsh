@@ -1,3 +1,4 @@
 #version 330 compatibility
 /* RENDERTARGETS: 0,1,2,3 */
-#include "/program/vanilla/gbuffer_entities_fsh.glsl"
+#define DIMENSION_END
+#include "/program/gbuffers_entities_fsh.glsl"

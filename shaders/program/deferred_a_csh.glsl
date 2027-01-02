@@ -40,6 +40,9 @@ uniform vec3 cameraPosition;
 uniform vec3 previousCameraPosition;
 uniform vec3 sunPosition;
 uniform vec3 moonPosition;
+#ifdef DIMENSION_END
+uniform vec3 shadowLightPosition;
+#endif
 uniform float rainStrength;
 uniform float thunderStrength;
 uniform int frameCounter;
@@ -158,7 +161,12 @@ void main() {
 #ifdef RT_GI
     if (stagger) alpha = 1.0 - sq(1.0 - alpha);
 #ifndef DIMENSION_NETHER
+#ifdef DIMENSION_END
+    vec3 endLightView = dot(shadowLightPosition, shadowLightPosition) > 0.01 ? shadowLightPosition : sunPosition;
+    vec3 sunDir  = viewDirToWorld(safeNormalize(endLightView), gbufferModelViewInverse);
+#else
     vec3 sunDir  = viewDirToWorld(safeNormalize(sunPosition), gbufferModelViewInverse);
+#endif
     vec3 moonDir = viewDirToWorld(safeNormalize(moonPosition), gbufferModelViewInverse);
     AtmosphereParams atm = computeAtmosphereParams(sunDir, moonDir, rainStrength, thunderStrength);
     mat4 shadowView = resolveStableShadowView(shadowModelView, shadowProjection, cameraPosition,

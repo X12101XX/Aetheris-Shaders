@@ -44,6 +44,7 @@ PROFILES = {
         "VOLUMETRIC_LIGHT": False,
         "VOLUMETRIC_FOG": False,
         "NETHER_VOLUMETRIC_MIST": False,
+        "END_VOID_MIST": False,
         "WATER_REFRACTION": False,
         "WATER_CAUSTICS": False,
         "CHROMATIC_CAUSTICS": False,
@@ -123,6 +124,9 @@ PROFILES = {
         "NETHER_VOLUMETRIC_MIST": False,
         "NETHER_BIOME_ATMOSPHERE": False,
         "NETHER_BIOLUMINESCENCE": False,
+        "END_VOID_MIST": False,
+        "END_SPACE_ATMOSPHERE": False,
+        "END_BLACKHOLE": False,
         "HEAT_DISTORTION": False,
         "NIGHT_STARS": False,
         "NIGHT_AURORA": False,
@@ -403,15 +407,16 @@ def run_static_audits() -> list:
                     )
                 seen[tok] = m.group(1)
 
-    # 4. Nether (world-1) explicit pipeline parity check against root shaders/
-    nether_dir = os.path.join(SHADERS_ROOT, "world-1")
+    # 4. Nether (world-1) & End (world1) explicit pipeline parity check against root shaders/
     root_stages = sorted(
         fn for fn in os.listdir(SHADERS_ROOT)
         if fn.endswith((".vsh", ".fsh", ".csh")) and os.path.isfile(os.path.join(SHADERS_ROOT, fn))
     )
-    for fn in root_stages:
-        if not os.path.isfile(os.path.join(nether_dir, fn)):
-            errors.append(f"world-1/{fn}: missing explicit Nether pass matching root shaders/{fn}")
+    for dim_dir, dim_label in (("world-1", "Nether"), ("world1", "End")):
+        target_dir = os.path.join(SHADERS_ROOT, dim_dir)
+        for fn in root_stages:
+            if not os.path.isfile(os.path.join(target_dir, fn)):
+                errors.append(f"{dim_dir}/{fn}: missing explicit {dim_label} pass matching root shaders/{fn}")
 
     return errors
 

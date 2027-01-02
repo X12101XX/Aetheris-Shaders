@@ -87,9 +87,14 @@ void main() {
         float neb2 = fbm2D(uv2 * 5.2 - vec2(t * 0.9 - warp * 0.4, t * 0.7), 3);
         float vein = safePow(saturate(1.0 - abs(neb2 * 2.0 - 1.0)), 2.6);
 
-        vec3 galaxy = vec3(0.004, 0.007, 0.024);
+        vec3 galaxy = vec3(0.002, 0.005, 0.012);
+#ifdef DIMENSION_END
+        galaxy += vec3(0.016, 0.048, 0.095) * safePow(smoothstep(0.36, 0.82, neb1), 1.8);
+        galaxy += vec3(0.032, 0.135, 0.185) * vein * smoothstep(0.32, 0.78, neb1) * 0.90;
+#else
         galaxy += vec3(0.055, 0.016, 0.145) * safePow(smoothstep(0.36, 0.82, neb1), 1.8);
         galaxy += vec3(0.014, 0.115, 0.175) * vein * smoothstep(0.32, 0.78, neb1) * 0.85;
+#endif
 
         vec2 cell1 = floor(uv1 * 28.0);
         float h1 = hash12(cell1 + 7.1);
@@ -97,20 +102,24 @@ void main() {
             vec2 jitter1 = (hash22(cell1 + 3.7) - 0.5) * 0.45;
             float d = length(fract(uv1 * 28.0) - 0.5 - jitter1);
             float tw = 0.72 + 0.28 * sin(frameTimeCounter * 3.2 + h1 * 90.0);
+#ifdef DIMENSION_END
+            vec3 starCol = mix(vec3(0.72, 0.90, 1.12), vec3(1.08, 0.94, 0.76), fract(h1 * 37.0));
+#else
             vec3 starCol = mix(vec3(0.75, 0.92, 1.15), vec3(1.10, 0.82, 1.25), fract(h1 * 37.0));
+#endif
             galaxy += starCol * exp(-d * d * 75.0) * 1.15 * tw;
         }
         vec2 cell2 = floor(uv2 * 48.0);
         float h2 = hash12(cell2 + 31.4);
         if (h2 > 0.955) {
             float d = length(fract(uv2 * 48.0) - 0.5);
-            galaxy += vec3(0.55, 0.82, 1.10) * exp(-d * d * 95.0) * 0.72;
+            galaxy += vec3(0.58, 0.84, 1.08) * exp(-d * d * 95.0) * 0.72;
         }
 
         albedoLinear = galaxy;
         matId = MAT_EMISSIVE_MAGIC;
 #ifdef DIMENSION_END
-        pbr = vec4(0.92, 0.08, 0.0, 1.0);
+        pbr = vec4(0.92, 0.08, 0.0, 0.92);
 #else
         pbr = vec4(0.92, 0.08, 0.0, 0.85);
 #endif

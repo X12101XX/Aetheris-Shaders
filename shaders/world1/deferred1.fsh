@@ -1,4 +1,4 @@
-#version 330 compatibility
-/* RENDERTARGETS: 0,1,3 */
-#define VANILLA_AMBIENT 0.24
-#include "/program/vanilla/deferred1_fsh.glsl"
+#version 430 compatibility
+/* RENDERTARGETS: 11,7 */
+#define DIMENSION_END
+#include "/program/deferred1_fsh.glsl"

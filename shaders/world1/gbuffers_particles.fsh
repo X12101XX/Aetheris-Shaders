@@ -1,3 +1,6 @@
-#version 330 compatibility
-/* RENDERTARGETS: 13 */
-#include "/program/vanilla/sprite_fsh.glsl"
+#version 430 compatibility
+/* RENDERTARGETS: 13,15 */
+#define DIMENSION_END
+#define WRITE_PARTICLE_DEPTH
+layout(location = 1) out float particleDepth;
+#include "/program/gbuffers_textured_lit_fsh.glsl"

@@ -1,3 +1,3 @@
-#version 330 compatibility
-#define END_BLOCK_ENTITY
-#include "/program/vanilla/gbuffer.vsh"
+#version 430 compatibility
+#define DIMENSION_END
+#include "/program/gbuffers_block_vsh.glsl"

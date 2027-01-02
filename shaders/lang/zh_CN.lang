@@ -16,6 +16,8 @@ screen.WORLD = 世界与材质
 screen.WORLD.comment = 调整植物摇曳、自动PBR、LabPBR材质包支持、微凹凸法线与矿石微光。
 screen.NETHER = 幻想下界
 screen.NETHER.comment = 调整五群系幻想下界氛围、3D体积洞穴雾霭与生物荧光特效。
+screen.END = 深空末地
+screen.END.comment = 调整低紫深空太空美学氛围、轨道虚空薄雾与星穹光照基调。
 screen.POST = 后期与调色
 screen.POST.comment = 调整TAA抗锯齿、锐化、HDR泛光(Bloom)、AgX/ACES电影色调映射与色彩风格。
 
@@ -119,6 +121,17 @@ option.NETHER_BIOME_ATMOSPHERE = 五群系幻想氛围
 option.NETHER_BIOME_ATMOSPHERE.comment = 在荒地、绯红森林、诡异森林、灵魂沙峡谷与玄武岩三角洲之间平滑切换专属幻想色调与光影氛围。
 option.NETHER_BIOLUMINESCENCE = 生物荧光与星穹光带
 option.NETHER_BIOLUMINESCENCE.comment = 为绯红/诡异菌柄脉络、下界菌草与孢子粒子增添幻想荧光，并在下界穹顶呈现柔和流光彩带。
+
+option.END_BRIGHTNESS = 末地星辉亮度
+option.END_BRIGHTNESS.comment = 调节末地深空星光直射、冷冽环境填充与深空天穹的整体亮度。
+option.END_FOG_DENSITY = 末地虚空薄雾浓度
+option.END_FOG_DENSITY.comment = 调节末地远景深空虚空薄雾与群岛地平线过渡的浓淡程度。
+option.END_VOID_MIST = 3D 轨道虚空薄雾
+option.END_VOID_MIST.comment = 在浮空群岛下方与深空边缘光线步进渲染轻盈的玄青虚空薄雾；关闭后回退至轻量级解析高度雾。
+option.END_SPACE_ATMOSPHERE = 深空太空氛围与轻幻想星纱
+option.END_SPACE_ATMOSPHERE.comment = 开启深空星尘带、克制的玄青冷银轨道星纱与微弱暖琥珀星辉层次，营造孤寂而通透的太空美学。
+option.END_BLACKHOLE = 卡冈图雅黑洞天体
+option.END_BLACKHOLE.comment = 在末地深空穹顶渲染带引力透镜与吸积盘的卡冈图雅黑洞；关闭后切换为深空冷日蚀天体。
 
 option.TAA_ENABLED = 时间性抗锯齿 (TAA)
 option.CAS_SHARPENING = 自适应画面锐化 (CAS)

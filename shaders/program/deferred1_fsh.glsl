@@ -38,6 +38,9 @@ uniform mat4 gbufferModelViewInverse;
 uniform vec3 cameraPosition;
 uniform vec3 sunPosition;
 uniform vec3 moonPosition;
+#ifdef DIMENSION_END
+uniform vec3 shadowLightPosition;
+#endif
 uniform vec3 fogColor;
 uniform float rainStrength;
 uniform float thunderStrength;
@@ -95,7 +98,12 @@ void main() {
     vec3 worldSurfN = viewDirToWorld(decodeNormal(normEnc.xy), gbufferModelViewInverse);
     vec3 worldGeoN  = viewDirToWorld(decodeNormal(normEnc.zw), gbufferModelViewInverse);
 
+#ifdef DIMENSION_END
+    vec3 endLightView = dot(shadowLightPosition, shadowLightPosition) > 0.01 ? shadowLightPosition : sunPosition;
+    vec3 sunDir  = viewDirToWorld(safeNormalize(endLightView), gbufferModelViewInverse);
+#else
     vec3 sunDir  = viewDirToWorld(safeNormalize(sunPosition), gbufferModelViewInverse);
+#endif
     vec3 moonDir = viewDirToWorld(safeNormalize(moonPosition), gbufferModelViewInverse);
     AtmosphereParams atm = computeAtmosphereParams(sunDir, moonDir, rainStrength, thunderStrength);
     atm = applyNetherBiomeMood(atm, fogColor);

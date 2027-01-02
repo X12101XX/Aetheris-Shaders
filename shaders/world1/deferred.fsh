@@ -1,3 +1,4 @@
-#version 330 compatibility
+#version 430 compatibility
 /* RENDERTARGETS: 5 */
-#include "/program/vanilla/deferred_fsh.glsl"
+#define DIMENSION_END
+#include "/program/deferred_fsh.glsl"
