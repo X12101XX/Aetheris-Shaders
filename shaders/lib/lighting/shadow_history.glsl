@@ -27,6 +27,11 @@ float shadowHistoryWeight(vec3 feetPos, mat4 shadowView, mat4 proj, float player
     return 0.0;
 #else
     if (playerOcclusion > 0.0) return 0.0;
+#ifdef AETHERIS_SHADOW_GRID_GLSL
+    // Drop stale shadow history immediately whenever the shadow light basis jumps
+    // (such as End Flash shadow activation/re-aiming) so old shadows never ghost.
+    if (shadowBasisJumped()) return 0.0;
+#endif
     return mix(0.55, 1.0, distantShadowWeight(feetPos, shadowView, proj));
 #endif
 }

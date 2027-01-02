@@ -7,6 +7,9 @@
 #include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
 #include "/lib/util/space.glsl"
+#ifdef DIMENSION_END
+#include "/lib/atmosphere/end_flash.glsl"
+#endif
 
 uniform sampler2D colortex0;
 uniform sampler2D colortex2;
@@ -23,6 +26,10 @@ uniform vec3 previousCameraPosition;
 uniform float viewWidth;
 uniform float viewHeight;
 uniform int frameCounter;
+#ifdef DIMENSION_END
+uniform float endFlashIntensity;
+uniform float previousEndFlashIntensity;
+#endif
 
 in vec2 texcoord;
 
@@ -199,6 +206,9 @@ void main() {
     float velocity = length((texcoord - prevUV) * res);
     float farBoost = (closestDepth < 0.9999) ? smoothstep(40.0, 120.0, linDist) : 0.0;
     float gamma = mix(1.25 + farBoost * 0.25, 0.92, saturate(velocity * 0.06));
+#ifdef DIMENSION_END
+    gamma = applyEndFlashTAAGamma(endFlashIntensity, previousEndFlashIntensity, gamma);
+#endif
     vec3 boxMin = mean - stddev * gamma;
     vec3 boxMax = mean + stddev * gamma;
 
@@ -221,6 +231,9 @@ void main() {
 
     float baseAlpha = mix(0.09, 0.06, farBoost);
     float blendAlpha = max(mix(baseAlpha, 0.30, saturate(velocity * 0.04)), flashBoost * 0.88);
+#ifdef DIMENSION_END
+    blendAlpha = applyEndFlashTAABlend(endFlashIntensity, previousEndFlashIntensity, currLuma, histLuma, blendAlpha);
+#endif
 
     // Suppress stale ground history at both leading and trailing edges.
     float shadowChange = (oldVis >= 0.0 && oldVis <= 1.0)

@@ -44,6 +44,11 @@ uniform vec3 moonPosition;
 uniform vec3 shadowLightPosition;
 uniform vec3 fogColor;
 uniform vec4 lightningBoltPosition;
+#ifdef DIMENSION_END
+uniform vec3 endFlashPosition;
+uniform float endFlashIntensity;
+uniform float previousEndFlashIntensity;
+#endif
 uniform float far;
 uniform float viewWidth;
 uniform float viewHeight;
@@ -779,6 +784,16 @@ void main() {
 #endif
 
     // Respect blindness / darkness potion effects cleanly
+#ifdef DIMENSION_END
+    if (!isHand && isEyeInWater == 0) {
+        EndFlashState endFlash = computeEndFlashState(
+            endFlashPosition, endFlashIntensity, previousEndFlashIntensity, gbufferModelViewInverse
+        );
+        if (endFlash.isActive) {
+            color += computeEndFlashAtmosphericScatter(worldDir, dist, isSky, cameraPosition, endFlash);
+        }
+    }
+#endif
     if (blindness > 0.001) {
         float blindMask = smoothstep(2.0, 7.5, dist) * blindness;
         color *= (1.0 - blindMask * 0.96);

@@ -20,6 +20,11 @@ uniform vec3 sunPosition;
 uniform vec3 moonPosition;
 uniform vec3 shadowLightPosition;
 uniform vec3 fogColor;
+#ifdef DIMENSION_END
+uniform vec3 endFlashPosition;
+uniform float endFlashIntensity;
+uniform float previousEndFlashIntensity;
+#endif
 uniform float rainStrength;
 uniform float thunderStrength;
 uniform int frameCounter;
@@ -76,6 +81,9 @@ void main() {
                   + vec3(0.008) * float(NETHER_BRIGHTNESS);
     vec3 rimEnv = mix(atm.netherRimCol, atm.netherKeyCol, 0.5) * 0.25 + voxelProbe * 0.18;
 #elif defined(DIMENSION_END)
+    EndFlashState endFlash = computeEndFlashState(
+        endFlashPosition, endFlashIntensity, previousEndFlashIntensity, gbufferModelViewInverse
+    );
     float ndl = saturate(dot(worldN, atm.lightDir) * 0.75 + 0.25);
     vec3 lighting = (hemi * 1.10 + atm.directColor * ndl * 0.78) * INV_PI
                   + voxelProbe * 0.85
@@ -84,6 +92,11 @@ void main() {
 #ifdef END_BLACKHOLE
     rimEnv += vec3(0.54, 0.44, 0.76) * saturate(dot(worldN, getEndBlackHoleDir()) * 0.5 + 0.5) * float(END_BRIGHTNESS) * 0.35;
 #endif
+    if (endFlash.isActive) {
+        float ndf = saturate(dot(worldN, endFlash.dir) * 0.78 + 0.22);
+        lighting += getEndFlashDirectRadiance(endFlash) * (ndf * 0.55 * INV_PI);
+        rimEnv   += getEndFlashDirectColor(endFlash) * (ndf * (0.45 * endFlash.burst + 0.25 * endFlash.afterglow) * float(END_FLASH_STRENGTH) * float(END_BRIGHTNESS));
+    }
 #else
     float skyVis = safePow(lmcoord.y, 1.35);
     float ndl = saturate(dot(worldN, atm.lightDir));

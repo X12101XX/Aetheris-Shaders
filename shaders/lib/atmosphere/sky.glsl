@@ -7,6 +7,9 @@
 
 #include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
+#ifdef DIMENSION_END
+#include "/lib/atmosphere/end_flash.glsl"
+#endif
 
 struct AtmosphereParams {
     vec3 sunDir;

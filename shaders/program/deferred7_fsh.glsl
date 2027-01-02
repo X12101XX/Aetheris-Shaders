@@ -58,6 +58,11 @@ uniform vec3 sunPosition;
 uniform vec3 moonPosition;
 uniform vec3 shadowLightPosition;
 uniform vec3 fogColor;
+#ifdef DIMENSION_END
+uniform vec3 endFlashPosition;
+uniform float endFlashIntensity;
+uniform float previousEndFlashIntensity;
+#endif
 uniform float frameTimeCounter;
 uniform float rainStrength;
 uniform float thunderStrength;
@@ -151,6 +156,9 @@ void main() {
 #ifdef DIMENSION_END
         vec3 endShadowVec = dot(shadowLightPosition, shadowLightPosition) > 0.01 ? shadowLightPosition : sunPosition;
         vec3 sunDir  = viewDirToWorld(safeNormalize(endShadowVec), gbufferModelViewInverse);
+        EndFlashState endFlash = computeEndFlashState(
+            endFlashPosition, endFlashIntensity, previousEndFlashIntensity, gbufferModelViewInverse
+        );
 #else
         vec3 sunDir  = viewDirToWorld(safeNormalize(sunPosition), gbufferModelViewInverse);
 #endif
@@ -201,9 +209,12 @@ void main() {
                 vec3 upperCavern = max(netherSky, atm.ambientSky * 0.18 * INV_PI);
                 skyFallback = mix(lavaSeaRefl, upperCavern, reflUp);
 #elif defined(DIMENSION_END)
-                vec3 endSky = min(computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, effSmooth > 0.62), vec3(2.2));
+                vec3 endSkyRaw = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, effSmooth > 0.62);
+                endSkyRaw += computeEndFlashSky(worldRefl, endFlash, frameTimeCounter, true);
+                vec3 endSky = min(endSkyRaw, vec3(3.4));
                 float reflUp = worldRefl.y * 0.5 + 0.5;
-                vec3 endBounce = mix(atm.ambientGround * 0.46, atm.ambientSky * 0.58, reflUp) * INV_PI;
+                vec3 endBounce = mix(atm.ambientGround * 0.46, atm.ambientSky * 0.58, reflUp) * INV_PI
+                               + computeEndFlashEnvBounce(worldRefl, endFlash);
                 skyFallback = max(endSky, endBounce);
 #else
                 float skyVis = safePow(saturate(skyLight), 2.0);

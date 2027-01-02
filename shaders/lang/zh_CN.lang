@@ -16,6 +16,8 @@ screen.WORLD = 世界与材质
 screen.WORLD.comment = 调整植物摇曳、自动PBR、LabPBR材质包支持、微凹凸法线与矿石微光。
 screen.NETHER = 幻想下界
 screen.NETHER.comment = 调整五群系幻想下界氛围、3D体积洞穴雾霭与生物荧光特效。
+screen.END = 深空末地
+screen.END.comment = 调整深空末地星辉亮度及末地闪光（End Flash）深空高能脉冲与动态着色特效。
 screen.POST = 后期与调色
 screen.POST.comment = 调整TAA抗锯齿、锐化、HDR泛光(Bloom)、AgX/ACES电影色调映射与色彩风格。
 
@@ -119,6 +121,18 @@ option.NETHER_BIOME_ATMOSPHERE = 五群系幻想氛围
 option.NETHER_BIOME_ATMOSPHERE.comment = 在荒地、绯红森林、诡异森林、灵魂沙峡谷与玄武岩三角洲之间平滑切换专属幻想色调与光影氛围。
 option.NETHER_BIOLUMINESCENCE = 生物荧光与星穹光带
 option.NETHER_BIOLUMINESCENCE.comment = 为绯红/诡异菌柄脉络、下界菌草与孢子粒子增添幻想荧光，并在下界穹顶呈现柔和流光彩带。
+
+option.END_BRIGHTNESS = 末地星辉亮度
+option.END_BRIGHTNESS.comment = 调节末地整体深空光照、环境填充与天穹亮度。
+option.END_FLASH_EFFECTS = 末地闪光深空脉冲与动态着色
+option.END_FLASH_EFFECTS.comment = 支持 Minecraft 1.21.9+ / 26.x 末地闪光事件，呈现清冷深空星冕脉冲、地形与黑曜石定向动态着色、阴影及镜面反射联动（旧版 MC 自动静默回退）。
+option.END_FLASH_STRENGTH = 末地闪光着色强度
+option.END_FLASH_STRENGTH.comment = 调节末地闪光降临时的天空星冕辉光、定向地形动态着色与虚空前向散射强度。
+option.END_FLASH_QUALITY = 末地闪光异象精细度
+option.END_FLASH_QUALITY.comment = 控制末地闪光天空星冕丝流、引力脉冲环与散射层次的细节等级。
+value.END_FLASH_QUALITY.1 = 流畅
+value.END_FLASH_QUALITY.2 = 高清
+value.END_FLASH_QUALITY.3 = 极致
 
 option.TAA_ENABLED = 时间性抗锯齿 (TAA)
 option.CAS_SHARPENING = 自适应画面锐化 (CAS)

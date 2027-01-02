@@ -17,6 +17,10 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 const ivec3 workGroups = ivec3(1, 1, 1);
 
 uniform float frameTime;
+#ifdef DIMENSION_END
+uniform float endFlashIntensity;
+uniform float previousEndFlashIntensity;
+#endif
 
 shared uint sBins[64];
 
@@ -67,7 +71,13 @@ void main() {
     }
 
     // 1. Percentile-trimmed weighted average log2 luminance
+#ifdef DIMENSION_END
+    // Deep-space vacuum sky naturally fills ~40-60% of exterior End views;
+    // raise lower trim so ink-black space never pumps exposure into island whiteout.
+    float lowCut  = float(totalW) * 0.48;
+#else
     float lowCut  = float(totalW) * 0.38;
+#endif
     float highCut = float(totalW) * float(AUTO_EXP_HIGH_PERCENTILE);
     float cum = 0.0;
     float trimLogSum = 0.0;
@@ -99,6 +109,22 @@ void main() {
     float overKnee  = 2.20;
     float guardRef  = 1.85;
     float scotopicShift = mix(0.72, 1.05, smoothstep(-5.5, 0.5, trimmedLogL));
+#elif defined(DIMENSION_END)
+    float keyBase   = 0.22;
+    float minExp    = 0.62;
+    float maxExp    = 1.48;
+    float overKnee  = 2.65;
+    float guardRef  = 2.10;
+    float scotopicShift = mix(0.78, 1.04, smoothstep(-5.5, 0.0, trimmedLogL));
+#ifdef END_FLASH_EFFECTS
+    float efCur  = (isnan(endFlashIntensity) || isinf(endFlashIntensity)) ? 0.0 : clamp(endFlashIntensity, 0.0, 1.0);
+    float efPrev = (isnan(previousEndFlashIntensity) || isinf(previousEndFlashIntensity)) ? 0.0 : clamp(previousEndFlashIntensity, 0.0, 1.0);
+    float efLevel = max(efCur, efPrev);
+    float efDelta = abs(efCur - efPrev);
+    // Allow intentional dramatic flash brilliance to shine without collapsing scene exposure
+    overKnee = mix(overKnee, overKnee * 1.42, efLevel);
+    guardRef = mix(guardRef, guardRef * 1.24, efLevel);
+#endif
 #else
     float keyBase   = 0.50;
     float minExp    = 0.78;
@@ -148,6 +174,22 @@ void main() {
     }
 
     float speed = (diffEV < 0.0 ? 2.2 : 0.85) * float(AUTO_EXP_SPEED);
+#ifdef DIMENSION_END
+#ifdef END_FLASH_EFFECTS
+    // Protect auto-exposure against violent breathing/darkening during transient End Flashes:
+    // softly cushion peak brightness (-0.40 EV max dive) while slowing downward slam and
+    // smoothly assisting recovery as the flash decays back to deep-space equilibrium.
+    if (efLevel > 0.01) {
+        if (diffEV < 0.0) {
+            float flashDamp = saturate(efLevel * 1.05 + efDelta * 4.5);
+            diffEV = max(diffEV, mix(diffEV, -0.40, flashDamp * 0.85));
+            speed *= mix(1.0, 0.32, flashDamp);
+        } else if (efCur < efPrev - 0.004) {
+            speed *= mix(1.0, 1.80, saturate(efDelta * 7.0 + (1.0 - efCur) * 0.45));
+        }
+    }
+#endif
+#endif
     float k = 1.0 - exp(-speed * dt);
     float nextEV = curEV + diffEV * k;
     adaptedExposure = clamp(exp2(nextEV), minExp, maxExp);

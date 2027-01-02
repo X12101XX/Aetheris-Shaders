@@ -61,6 +61,11 @@ uniform vec3 sunPosition;
 uniform vec3 moonPosition;
 uniform vec3 shadowLightPosition;
 uniform vec3 fogColor;
+#ifdef DIMENSION_END
+uniform vec3 endFlashPosition;
+uniform float endFlashIntensity;
+uniform float previousEndFlashIntensity;
+#endif
 uniform float frameTimeCounter;
 uniform float rainStrength;
 uniform float thunderStrength;
@@ -155,6 +160,9 @@ void resolveTranslucency(bool hasOverlay) {
 #ifdef DIMENSION_END
     vec3 endShadowVec = dot(shadowLightPosition, shadowLightPosition) > 0.01 ? shadowLightPosition : sunPosition;
     vec3 sunDir  = viewDirToWorld(safeNormalize(endShadowVec), gbufferModelViewInverse);
+    EndFlashState endFlash = computeEndFlashState(
+        endFlashPosition, endFlashIntensity, previousEndFlashIntensity, gbufferModelViewInverse
+    );
 #else
     vec3 sunDir  = viewDirToWorld(safeNormalize(sunPosition), gbufferModelViewInverse);
 #endif
@@ -184,6 +192,11 @@ void resolveTranslucency(bool hasOverlay) {
                                             shadowView, shadowProjection, playerOcclusion);
     }
     float historyWeight = shadowHistoryWeight(frontFeet, shadowView, shadowProjection, playerOcclusion);
+#ifdef DIMENSION_END
+    if (endFlash.transient > 0.08) {
+        historyWeight = 0.0;
+    }
+#endif
     if (historyWeight > 0.0 && directVis > 0.0) {
         shadowVis = resolveObjectShadow(shadowVis, frontFeet, cameraPosition - previousCameraPosition,
                                         -1.0, historyWeight, frameCounter);
@@ -254,6 +267,13 @@ void resolveTranslucency(bool hasOverlay) {
         vec3 waterLight = (hemiWaterAmb * 0.88 + atm.directColor * shadowVis * 0.42 * directVis) * skyVis
                         + voxelProbe * 0.85 + handLight
                         + vec3(0.008, 0.015, 0.022);
+#ifdef DIMENSION_END
+        if (endFlash.isActive) {
+            float flashShadW = (dot(sunDir, endFlash.dir) > 0.985) ? shadowVis : 0.82;
+            waterLight += getEndFlashDirectRadiance(endFlash) * (0.28 * flashShadW)
+                        + computeEndFlashEnvBounce(N, endFlash) * 0.55;
+        }
+#endif
 
         vec3 bodyColor;
         if (fromBelow) {
@@ -311,6 +331,10 @@ void resolveTranslucency(bool hasOverlay) {
                 vec3 skyRefl = vec3(0.0);
                 if (voxelRT.a < 0.995 && worldRT.a < 0.995) {
                     skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, true, shadowVis * directVis) * skyVis;
+#ifdef DIMENSION_END
+                    skyRefl += computeEndFlashSky(worldRefl, endFlash, frameTimeCounter, true) * skyVis
+                             + computeEndFlashEnvBounce(worldRefl, endFlash);
+#endif
 #ifndef DIMENSION_NETHER
                     if (ssrWeight > 0.0 && worldRefl.y > 0.015 && skyVis > 0.08) {
                         vec4 reflClouds = renderFastCloudReflection(worldRefl, worldPos, atm, frameTimeCounter) * ssrWeight;
@@ -341,6 +365,12 @@ void resolveTranslucency(bool hasOverlay) {
         float broadSheen   = distributionGGX(NdotH, 0.090 + farRough * 0.8) * 0.14;
         float sunSpec = (sharpSparkle + broadSheen) * fresnel * NdotL;
         vec3 glitter = atm.directColor * min(sunSpec, 18.0) * shadowVis * directVis * (fromBelow ? 0.0 : 1.0);
+#ifdef DIMENSION_END
+        if (endFlash.isActive && !fromBelow) {
+            float flashShadG = (dot(sunDir, endFlash.dir) > 0.985) ? shadowVis : 0.85;
+            glitter += computeEndFlashWaterGlitter(N, worldV, fresnel, viewDist, flashShadG, endFlash);
+        }
+#endif
 
         if (!fromBelow && maxOf(voxelProbe) > 0.01) {
             float waveFacet = safePow(saturate(1.0 - abs(dot(N, worldV) - 0.35)), 4.0) * saturate(1.0 - N.y + 0.12) * 3.0;
@@ -400,6 +430,13 @@ void resolveTranslucency(bool hasOverlay) {
                    + atm.directColor * saturate(dot(N, atm.lightDir)) * shadowVis * directVis * 0.55
                    + voxelProbe * 0.95
                    + vec3(0.006);
+#ifdef DIMENSION_END
+    if (endFlash.isActive) {
+        float flashShadT = (dot(sunDir, endFlash.dir) > 0.985) ? shadowVis : 0.82;
+        surfLight += getEndFlashDirectRadiance(endFlash) * saturate(dot(N, endFlash.dir)) * (0.48 * flashShadT)
+                   + computeEndFlashEnvBounce(N, endFlash) * 0.65;
+    }
+#endif
 #endif
 
     // Tint only the surface contribution. The background already contains
@@ -413,6 +450,13 @@ void resolveTranslucency(bool hasOverlay) {
 #else
         float sss = safePow(saturate(dot(worldV, -atm.lightDir)), 3.0) * 0.45 + 0.18;
         surfaceCol += tint * atm.directColor * shadowVis * directVis * sss * 0.45;
+#ifdef DIMENSION_END
+        if (endFlash.isActive) {
+            float flashShadS = (dot(sunDir, endFlash.dir) > 0.985) ? shadowVis : 0.82;
+            float fsss = safePow(saturate(dot(worldV, -endFlash.dir)), 3.0) * 0.52 + 0.16;
+            surfaceCol += tint * getEndFlashDirectRadiance(endFlash) * flashShadS * fsss * 0.40;
+        }
+#endif
 #endif
     }
 
@@ -494,6 +538,12 @@ void resolveTranslucency(bool hasOverlay) {
             vec3 lavaRefl = atm.netherLavaGlow * (0.06 + 0.18 * lavaProx);
             skyRefl = mix(lavaRefl, max(nSky, atm.ambientSky * 0.20 * INV_PI), smoothstep(-0.35, 0.40, worldRefl.y))
                     + voxelProbe * 0.14;
+#elif defined(DIMENSION_END)
+            vec3 eSky = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, true)
+                      + computeEndFlashSky(worldRefl, endFlash, frameTimeCounter, true);
+            vec3 eAmb = mix(atm.ambientGround * 0.42, atm.ambientSky * 0.55, worldRefl.y * 0.5 + 0.5) * INV_PI
+                      + computeEndFlashEnvBounce(worldRefl, endFlash);
+            skyRefl = max(min(eSky, vec3(3.4)), eAmb) + voxelProbe * 0.12;
 #else
             skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, false) * skyVis
                     + atm.ambientGround * 0.08 * (1.0 - skyVis)
@@ -511,6 +561,14 @@ void resolveTranslucency(bool hasOverlay) {
     vec3 specCol = atm.netherKeyCol * min(spec, 5.0) * 0.42;
 #else
     vec3 specCol = atm.directColor * min(spec, 12.0) * shadowVis * directVis;
+#ifdef DIMENSION_END
+    if (endFlash.isActive) {
+        float flashShadSpec = (dot(sunDir, endFlash.dir) > 0.985) ? shadowVis : 0.85;
+        vec3 Hf = safeNormalize(worldV + endFlash.dir);
+        float fSpec = distributionGGX(max(dot(N, Hf), 0.0), 0.06) * fresnel * max(dot(N, endFlash.dir), 0.0);
+        specCol += getEndFlashDirectRadiance(endFlash) * min(fSpec, 10.0) * flashShadSpec;
+    }
+#endif
 #endif
 
     vec3 baseBlend = mix(transmitted, surfaceCol, isPortal ? max(opacity, 0.78) : opacity * 0.85);

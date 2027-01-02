@@ -781,6 +781,380 @@ def check_shadow_grid_and_joint_integration(ctx):
     print("PASS begin.csh ShadowGridState SSBO2 + grazing shadow gate + fire/history joint integration")
 
 
+def check_end_flash(ctx):
+    """Verify X12-13 Iris End Flash sky, dynamic shading, aligned shadows/SSBO2, reflections, Mie, TAA & AE."""
+    from math import isfinite
+
+    def preprocess_end(path, overrides=None):
+        raw = preprocess(str(ROOT / path)).replace("compatibility", "core")
+        raw = raw.replace("#define DIMENSION_OVERWORLD", "#define DIMENSION_END")
+        raw = raw.replace("#version 330 core\n", "#version 430 core\n", 1)
+        if "#define DIMENSION_END" not in raw:
+            raw = raw.replace("#version 430 core\n", "#version 430 core\n#define DIMENSION_END\n", 1)
+        return apply_overrides(raw, overrides or {})
+
+    def build_end_screen(path, overrides=None, size=(1, 1), main=None, outputs=1):
+        frag = preprocess_end(path, overrides)
+        if main is not None:
+            frag = frag[:frag.rindex("void main()")] + "void main() {" + main + "}"
+        s = object.__new__(Screen)
+        s.ctx = ctx
+        s.program = ctx.program(vertex_shader=VERTEX, fragment_shader=frag)
+        if outputs > 1:
+            s.output = ctx.framebuffer([ctx.texture(size, 4, dtype="f4") for _ in range(outputs)])
+        else:
+            s.output = ctx.simple_framebuffer(size, dtype="f4")
+        s.vao = ctx.vertex_array(s.program, [])
+        s.textures = {}
+        s.size = size
+        identity = tuple(float(i % 5 == 0) for i in range(16))
+        values = {
+            "gbufferModelView": identity, "gbufferModelViewInverse": identity,
+            "gbufferPreviousModelView": identity,
+            "gbufferProjection": (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, 0, 0, -0.1, 0),
+            "gbufferProjectionInverse": (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, -10, 0, 0, -1, 10),
+            "gbufferPreviousProjection": (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, 0, 0, -0.1, 0),
+            "shadowModelView": identity, "shadowModelViewInverse": identity,
+            "shadowProjection": (1.0 / 160.0, 0, 0, 0, 0, 1.0 / 160.0, 0, 0, 0, 0, -1.0 / 256.0, 0, 0, 0, 0, 1.0),
+            "shadowProjectionInverse": (160.0, 0, 0, 0, 0, 160.0, 0, 0, 0, 0, -256.0, 0, 0, 0, 0, 1.0),
+            "sunPosition": (0, 81.9, -57.4), "moonPosition": (0, -81.9, 57.4),
+            "shadowLightPosition": (0, 81.9, -57.4),
+            "endFlashPosition": (0.0, 0.0, 0.0),
+            "endFlashIntensity": 0.0, "previousEndFlashIntensity": 0.0,
+            "viewWidth": float(size[0]), "viewHeight": float(size[1]), "far": 192.0,
+            "frameCounter": 10, "frameTimeCounter": 12.5,
+        }
+        for k, v in values.items():
+            if k in s.program:
+                s.program[k].value = v
+        for name in s.program:
+            kind = getattr(s.program[name], "gl_type", None)
+            if kind not in (0x8B5E, 0x8B5F, 0x8DD3):
+                continue
+            unit = len(s.textures)
+            if kind == 0x8DD3:
+                tex = ctx.texture3d((384, 256, 128), 1, bytes(384 * 256 * 128 * 4), dtype="u4")
+            elif kind == 0x8B5F:
+                tex = ctx.texture3d((128, 128, 128), 4, bytes(128 ** 3 * 4))
+            else:
+                tex = ctx.texture(size, 4, bytes(size[0] * size[1] * 16), dtype="f4")
+            s.textures[name] = tex
+            tex.repeat_x = tex.repeat_y = False
+            tex.use(unit)
+            s.program[name].value = unit
+        return s
+
+    def draw_bound(scr, attachment=0):
+        for name, tex in scr.textures.items():
+            tex.use(scr.program[name].value)
+        scr.output.use()
+        scr.vao.render(moderngl.TRIANGLES, vertices=3)
+        return unpack("4f", scr.output.read(attachment=attachment, components=4, dtype="f4"))
+
+    # 1. Sky phenomenon: low-purple Lone Trail palette, localization, pole safety, Q1/Q2/Q3 & OFF fallback.
+    sky_probe = """
+        EndFlashState ef = computeEndFlashState(
+            endFlashPosition, endFlashIntensity, previousEndFlashIntensity, gbufferModelViewInverse
+        );
+        vec3 d = normalize(cameraPosition);
+        outHDRColor = vec4(computeEndFlashSky(d, ef, frameTimeCounter, frameCounter == 1), 1.0);
+    """
+    sky_q1  = build_end_screen("deferred6.fsh", {"END_FLASH_QUALITY": 1}, main=sky_probe, outputs=4)
+    sky_q2  = build_end_screen("deferred6.fsh", {"END_FLASH_QUALITY": 2}, main=sky_probe, outputs=4)
+    sky_q3  = build_end_screen("deferred6.fsh", {"END_FLASH_QUALITY": 3}, main=sky_probe, outputs=4)
+    sky_off = build_end_screen("deferred6.fsh", {"END_FLASH_EFFECTS": False}, main=sky_probe, outputs=4)
+
+    flash_dir = (0.52, 0.56, -0.64498)
+    flash_pos = tuple(c * 100.0 for c in flash_dir)
+    opp_dir   = tuple(-c for c in flash_dir)
+
+    def set_if(prog, name, val):
+        if name in prog:
+            prog[name].value = val
+
+    def eval_sky(scr, ray, pos, inten, prev=0.0, refl=0):
+        set_if(scr.program, "cameraPosition", ray)
+        set_if(scr.program, "endFlashPosition", pos)
+        set_if(scr.program, "endFlashIntensity", inten)
+        set_if(scr.program, "previousEndFlashIntensity", prev)
+        set_if(scr.program, "frameCounter", refl)
+        return draw_bound(scr)[:3]
+
+    for label, scr in (("Q1", sky_q1), ("Q2", sky_q2), ("Q3", sky_q3)):
+        core = eval_sky(scr, flash_dir, flash_pos, 1.0, 0.8)
+        mid  = eval_sky(scr, (0.42, 0.62, -0.662), flash_pos, 1.0, 0.8)
+        back = eval_sky(scr, opp_dir, flash_pos, 1.0, 0.8)
+        zen  = eval_sky(scr, (0.0, 1.0, 0.0), (0.0, 100.0, 0.0), 1.0, 0.8)
+        zero_int = eval_sky(scr, flash_dir, flash_pos, 0.0, 0.0)
+        zero_pos = eval_sky(scr, flash_dir, (0.0, 0.0, 0.0), 1.0, 1.0)
+        assert all(isfinite(c) and c >= 0.0 for c in core + mid + back + zen), (label, core, mid, back, zen)
+        # Cool platinum-ice core, strictly low-purple (never garish R > G*1.12 magenta spike!)
+        assert core[2] >= core[1] >= core[0] and core[2] > 4.0, (label, "bad core radiance/hue", core)
+        assert mid[2] >= mid[1] and mid[0] <= mid[1] + 0.08, (label, "purple corona cast", mid)
+        # Strongly localized to flash hemisphere (no flat full-screen purple tint)
+        assert sum(back) < 0.05 and sum(core) > sum(back) * 200.0, (label, "not localized", core, back)
+        # Zenith pole safety & zero fallback
+        assert zen[2] > 4.0 and all(isfinite(c) for c in zen), (label, "zenith pole fail", zen)
+        assert sum(zero_int) == 0.0 and sum(zero_pos) == 0.0, (label, zero_int, zero_pos)
+        # Reflection clamp prevents fireflies
+        core_refl = eval_sky(scr, flash_dir, flash_pos, 1.0, 0.8, refl=1)
+        assert 2.0 < max(core_refl) < max(core) and max(core_refl) < 4.5, (label, core_refl, core)
+    # Disabled setting produces exact zero
+    assert sum(eval_sky(sky_off, flash_dir, flash_pos, 1.0, 1.0)) == 0.0
+
+    # Monotonic rise across intensity levels
+    e_low  = sum(eval_sky(sky_q2, flash_dir, flash_pos, 0.20, 0.10))
+    e_mid  = sum(eval_sky(sky_q2, flash_dir, flash_pos, 0.55, 0.45))
+    e_peak = sum(eval_sky(sky_q2, flash_dir, flash_pos, 1.00, 0.90))
+    assert 0.2 < e_low < e_mid < e_peak, (e_low, e_mid, e_peak)
+
+    # 2. ShadowGridState SSBO2 basis-jump detection in DIMENSION_END begin.csh + colortex8 drop.
+    end_begin = ctx.compute_shader(preprocess_end("begin.csh"))
+    sg_buf = ctx.buffer(bytes(64))
+    sg_buf.bind_to_storage_buffer(2)
+    sp = (1.0 / 160.0, 0, 0, 0, 0, 1.0 / 160.0, 0, 0, 0, 0, -1.0 / 256.0, 0, 0, 0, 0, 1.0)
+    mv_steady = (1, 0, 0, 0, 0, 0.8, 0.6, 0, 0, -0.6, 0.8, 0, 0, 0, 0, 1)
+    # 90-degree azimuth jump (new End Flash shadow direction!)
+    mv_flash  = (0, 0, -1, 0, 0.6, 0.8, 0, 0, 0.8, -0.6, 0, 0, 0, 0, 0, 1)
+    cam = (12.4, 64.0, -31.8)
+    end_begin["shadowProjection"].value = sp
+    end_begin["cameraPosition"].value = cam
+    end_begin["previousCameraPosition"].value = cam
+    for f in (1, 2, 3):
+        end_begin["shadowModelView"].value = mv_steady
+        end_begin["frameCounter"].value = f
+        end_begin.run(1, 1, 1)
+        ctx.memory_barrier()
+    raw_steady = sg_buf.read()[:48]
+    px0, py0, init0, frm0 = unpack("2f2I", raw_steady[:16])
+    ax0, ay0, az0, settle0, jump0 = unpack("5f", raw_steady[16:36])
+    assert init0 == 1 and frm0 == 3 and settle0 == 1.0 and jump0 == 0.0, (init0, frm0, settle0, jump0)
+
+    # Frame 4: shadowModelView snaps to mv_flash -> immediate jump flag & settle reset to 0.0!
+    end_begin["shadowModelView"].value = mv_flash
+    end_begin["frameCounter"].value = 4
+    end_begin.run(1, 1, 1)
+    ctx.memory_barrier()
+    raw_jump = sg_buf.read()[:48]
+    ax1, ay1, az1, settle1, jump1 = unpack("5f", raw_jump[16:36])
+    assert jump1 == 1.0 and settle1 == 0.0, (settle1, jump1)
+
+    # Frames 5..12: stationary on new flash direction -> jump flag clears & settle ramps smoothly to 1.0!
+    for f in range(5, 13):
+        end_begin["frameCounter"].value = f
+        end_begin.run(1, 1, 1)
+        ctx.memory_barrier()
+    raw_set = sg_buf.read()[:48]
+    _, _, _, settle2, jump2 = unpack("5f", raw_set[16:36])
+    assert jump2 == 0.0 and settle2 >= 0.99, (settle2, jump2)
+
+    # 3. Dynamic Terrain/Obsidian Shading & Aligned PCSS Shadow + History Drop (deferred6 under DIMENSION_END).
+    def6 = build_end_screen("deferred6.fsh", {"END_FLASH_QUALITY": 2}, outputs=4)
+    def6.fill("depthtex0", 0.92)
+    def6.fill("colortex5", 1, 1, 1, 1)
+    def6.fill("colortex9", 1, 1, 1, 1)  # open skyRTVis = 1.0
+    def6.fill("colortex11", 0, 0, 0, 0)
+    def6.fill("shadowtex0", 1)
+    def6.fill("shadowtex1", 1)
+    def6.program["shadowModelView"].value = mv_flash
+    def6.program["shadowProjection"].value = sp
+    def6.program["cameraPosition"].value = cam
+    def6.program["previousCameraPosition"].value = cam
+    def6.program["frameCounter"].value = 12
+
+    # Align shadowLightPosition & endFlashPosition with +X/+Y direction
+    ef_pos_x = (60.0, 80.0, 0.0)  # normalized (0.6, 0.8, 0.0)
+    def shade_surface(mat_id, alb, norm_oct, pbr, ef_pos, ef_int, ef_prev, shadow_light, shad_val=1.0, sky_rt=1.0):
+        def6.fill("colortex0", *alb, 1.0)
+        def6.fill("colortex1", norm_oct[0], norm_oct[1], norm_oct[0], norm_oct[1])
+        def6.fill("colortex2", 0.0, 0.0, mat_id / 255.0, 1.0)
+        def6.fill("colortex3", *pbr)
+        def6.fill("colortex9", 1.0, 1.0, 1.0, sky_rt)
+        def6.fill("shadowtex0", shad_val)
+        def6.fill("shadowtex1", shad_val)
+        set_if(def6.program, "shadowLightPosition", shadow_light)
+        set_if(def6.program, "endFlashPosition", ef_pos)
+        set_if(def6.program, "endFlashIntensity", ef_int)
+        set_if(def6.program, "previousEndFlashIntensity", ef_prev)
+        return draw_bound(def6, attachment=0)
+
+    end_stone = (0.64, 0.66, 0.42)
+    obsidian  = (0.015, 0.010, 0.025)
+    # +X face oct=(1.0, 0.5), -X face oct=(0.0, 0.5), +Y face oct=(0.5, 1.0)
+    stone_base_lit  = shade_surface(0, end_stone, (1.0, 0.5), (0.12, 0.04, 0.18, 0.0), ef_pos_x, 0.0, 0.0, ef_pos_x, 1.0)
+    stone_flash_lit = shade_surface(0, end_stone, (1.0, 0.5), (0.12, 0.04, 0.18, 0.0), ef_pos_x, 1.0, 1.0, ef_pos_x, 1.0)
+    stone_flash_shd = shade_surface(0, end_stone, (1.0, 0.5), (0.12, 0.04, 0.18, 0.0), ef_pos_x, 1.0, 1.0, ef_pos_x, 0.0)
+    stone_flash_bak = shade_surface(0, end_stone, (0.0, 0.5), (0.12, 0.04, 0.18, 0.0), ef_pos_x, 1.0, 1.0, ef_pos_x, 1.0)
+    stone_legacy    = shade_surface(0, end_stone, (1.0, 0.5), (0.12, 0.04, 0.18, 0.0), (0, 0, 0), 1.0, 1.0, ef_pos_x, 1.0)
+    # Lit face responds dramatically with cool-shifted directional lighting, while shadowed & back-facing stay deep!
+    assert stone_flash_lit[2] > stone_base_lit[2] * 1.55, (stone_base_lit, stone_flash_lit)
+    assert stone_flash_lit[1] > stone_flash_shd[1] * 3.5, ("aligned flash shadow broken", stone_flash_lit, stone_flash_shd)
+    assert stone_flash_lit[1] > stone_flash_bak[1] * 3.5, ("backface volume contrast too flat", stone_flash_lit, stone_flash_bak)
+    # Legacy MC (endFlashPosition == 0) matches steady baseline identically
+    assert all(isclose(a, b, abs_tol=1e-5) for a, b in zip(stone_base_lit[:3], stone_legacy[:3])), (stone_base_lit, stone_legacy)
+
+    # Rapid flash transient invalidates shadow history (alpha < 2.0) so colortex8 never drags stale shadows
+    stone_trans = shade_surface(0, end_stone, (1.0, 0.5), (0.12, 0.04, 0.18, 0.0), ef_pos_x, 0.80, 0.10, ef_pos_x, 1.0)
+    assert stone_trans[3] < 2.0, ("stale shadow history not bypassed during transient", stone_trans)
+
+    # Obsidian Pillar: dramatic specular + orbital rim boost on open exterior, sheltered in closed interior
+    obs_base  = shade_surface(12, obsidian, (1.0, 0.5), (0.72, 0.055, 0.03, 0.0), ef_pos_x, 0.0, 0.0, ef_pos_x, 1.0, 1.0)
+    obs_flash = shade_surface(12, obsidian, (1.0, 0.5), (0.72, 0.055, 0.03, 0.0), ef_pos_x, 1.0, 1.0, ef_pos_x, 1.0, 1.0)
+    obs_room  = shade_surface(12, obsidian, (1.0, 0.5), (0.72, 0.055, 0.03, 0.0), ef_pos_x, 1.0, 1.0, ef_pos_x, 0.0, 0.0)
+    assert obs_flash[2] > obs_base[2] * 1.6 and obs_flash[2] > obs_room[2] * 2.5, (obs_base, obs_flash, obs_room)
+
+    # 4. Obsidian reflection sync (deferred7) + Water/Glass sync (composite) + Held glass (gbuffers_hand_water).
+    def7 = build_end_screen("deferred7.fsh", {"SSR_REFLECTIONS": False, "RT_REFLECTIONS": False, "TAA_ENABLED": False}, outputs=2)
+    def7.fill("depthtex0", 0.90)
+    def7.fill("colortex0", 0.02, 0.02, 0.03, 1.0)
+    # Normal oct=(0.5, 0.75) -> (0, 0.707, 0.707); center ray (0, 0, -1) reflects straight to (0, +1, 0)
+    def7.fill("colortex1", 0.5, 0.75, 0.5, 0.75)
+    def7.fill("colortex2", 0.0, 0.0, 12.0 / 255.0, 1.0)
+    def7.fill("colortex3", 0.92, 0.06, 0.0, 0.0)
+    def7.fill("colortex6", *obsidian, 1.0)
+    set_if(def7.program, "endFlashPosition", (0.0, 100.0, 0.0))
+    set_if(def7.program, "endFlashIntensity", 0.0)
+    d7_off = draw_bound(def7)[:3]
+    set_if(def7.program, "endFlashIntensity", 1.0)
+    d7_on  = draw_bound(def7)[:3]
+    assert d7_on[2] > d7_off[2] * 3.0 and d7_on[2] >= d7_on[1] and all(isfinite(c) for c in d7_on), (d7_off, d7_on)
+
+    comp0 = build_end_screen("composite.fsh", {"SSR_REFLECTIONS": False, "RT_REFLECTIONS": False, "TAA_ENABLED": False}, outputs=2)
+    comp0.fill("colortex0", 0.02, 0.02, 0.03, 1.0)
+    comp0.fill("colortex2", 0.0, 0.0, 0.0, 1.0)
+    comp0.fill("colortex5", 0.25, 0.55, 0.72, 0.6)
+    comp0.fill("colortex6", 0.5, 0.75, 0.5, 0.75)
+    comp0.fill("colortex7", 0.0, 0.0, 2.0 / 255.0, 8.0)  # MAT_WATER
+    comp0.fill("depthtex0", 0.85)
+    comp0.fill("depthtex1", 0.95)
+    comp0.fill("shadowtex1", 1.0)
+    set_if(comp0.program, "endFlashPosition", (0.0, 100.0, 0.0))
+    set_if(comp0.program, "shadowLightPosition", (0.0, 100.0, 0.0))
+    set_if(comp0.program, "endFlashIntensity", 0.0)
+    c0_off = draw_bound(comp0)[:3]
+    set_if(comp0.program, "endFlashIntensity", 1.0)
+    c0_on  = draw_bound(comp0)[:3]
+    assert c0_on[2] > c0_off[2] * 1.4 and all(isfinite(c) for c in c0_on), (c0_off, c0_on)
+
+    # 5. Void atmospheric forward Mie scattering (composite1 under DIMENSION_END).
+    comp1 = build_end_screen("composite1.fsh", {"VOLUMETRIC_FOG": False, "VOLUMETRIC_LIGHT": False, "VOLUMETRIC_CLOUDS": False, "HEAT_DISTORTION": False})
+    comp1.fill("colortex0", 0.05, 0.05, 0.06, 1.0)
+    comp1.fill("colortex2", 0.0, 0.0, 0.0, 1.0)
+    if "colortex3" in comp1.textures:
+        comp1.fill("colortex3", 0.0, 0.0, 0.0, 0.0)
+    comp1.program["cameraPosition"].value = (0.0, 48.0, 0.0)
+    comp1.program["endFlashPosition"].value = (0.0, 10.0, -99.5)  # aligned with -Z center view ray
+    comp1.fill("depthtex0", 0.9995) # distant terrain (~100 blocks with near=0.05)
+    comp1.program["endFlashIntensity"].value = 0.0
+    c1_far_off = draw_bound(comp1)[:3]
+    comp1.program["endFlashIntensity"].value = 1.0
+    c1_far_on  = draw_bound(comp1)[:3]
+    comp1.fill("depthtex0", 0.99)   # close foreground (~5 blocks)
+    c1_near_on = draw_bound(comp1)[:3]
+    far_add = [c1_far_on[i] - c1_far_off[i] for i in range(3)]
+    assert far_add[2] > 0.03 and far_add[2] >= far_add[1] > far_add[0], ("bad Mie scatter hue/mag", far_add)
+    assert c1_near_on[2] - 0.06 < far_add[2] * 0.25, ("foreground not vacuum-clean", c1_near_on, far_add)
+
+    # 6. TAA transient protection (composite2): fast convergence on flash spike & drop on textured surface.
+    taa = build_end_screen("composite2.fsh", {}, size=(8, 8), outputs=2)
+    taa.fill("depthtex0", 0.92)
+    taa.fill("colortex2", 0.0, 0.0, 0.0, 1.0)
+    # Build an 8x8 textured neighborhood (high/low contrast like End Stone / Obsidian grain)
+    # so the 3x3 YCoCg variance box permits history blending, exercising applyEndFlashTAABlend!
+    def write_textured(tex, center_val, alt_val):
+        buf = bytearray()
+        for y in range(8):
+            for x in range(8):
+                v = center_val if (x == 4 and y == 4) else (alt_val if ((x + y) & 1) == 0 else center_val)
+                buf += pack("4f", v, v, v, 1.0)
+        tex.write(bytes(buf))
+
+    def read_center(scr):
+        for name, tex in scr.textures.items():
+            tex.use(scr.program[name].value)
+        scr.output.use()
+        scr.vao.render(moderngl.TRIANGLES, vertices=3)
+        raw = scr.output.read(attachment=0, components=4, dtype="f4")
+        idx = (4 * 8 + 4) * 16
+        return unpack("4f", raw[idx:idx + 16])[0]
+
+    # Flash onset: history dark (0.18), current textured lit (0.95 with dark mortar 0.18)
+    taa.fill("colortex4", 0.18, 0.18, 0.18, 1.0)
+    write_textured(taa.textures["colortex0"], 0.95, 0.18)
+    taa.program["frameCounter"].value = 10
+    taa.program["endFlashIntensity"].value = 0.0
+    taa.program["previousEndFlashIntensity"].value = 0.0
+    taa_steady = read_center(taa)
+    taa.program["endFlashIntensity"].value = 0.85
+    taa.program["previousEndFlashIntensity"].value = 0.0
+    taa_onset  = read_center(taa)
+    # Flash drop: history bright (0.95), current dark (0.18 with lit highlight 0.95) -> must NOT ghost!
+    taa.fill("colortex4", 0.95, 0.95, 0.95, 1.0)
+    write_textured(taa.textures["colortex0"], 0.18, 0.95)
+    taa.program["endFlashIntensity"].value = 0.0
+    taa.program["previousEndFlashIntensity"].value = 0.0
+    taa_drop_steady = read_center(taa)
+    taa.program["endFlashIntensity"].value = 0.0
+    taa.program["previousEndFlashIntensity"].value = 0.85
+    taa_drop_guard  = read_center(taa)
+    assert taa_onset > taa_steady + 0.15, (taa_steady, taa_onset)
+    assert taa_drop_guard < taa_drop_steady - 0.12, (taa_drop_steady, taa_drop_guard)
+
+    # 7. Bloom threshold stabilization (composite3) + Auto-Exposure anti-pumping (composite3_a.csh).
+    ae_buf = ctx.buffer(bytes(512))
+    ae_buf.bind_to_storage_buffer(0)
+    ae_data = bytearray(512)
+    ae_data[256:288] = pack("4f4I", 1.10, 1.10, -2.5, 0.0, 1, 2000, 0, 0)
+    ae_buf.write(bytes(ae_data))
+
+    bloom = build_end_screen("composite3.fsh")
+    bloom.fill("colortex0", 1.18, 1.18, 1.18, 1.0)
+    bloom.program["endFlashIntensity"].value = 0.0
+    b_terrain_off = draw_bound(bloom)[0]
+    bloom.program["endFlashIntensity"].value = 1.0
+    b_terrain_on  = draw_bound(bloom)[0]
+    bloom.fill("colortex0", 6.0, 6.2, 6.8, 1.0)
+    b_core_on = draw_bound(bloom)[2]
+    assert b_terrain_on < b_terrain_off and b_core_on > 1.2, (b_terrain_off, b_terrain_on, b_core_on)
+
+    ae_cs = ctx.compute_shader(preprocess_end("composite3_a.csh"))
+    ae_cs["frameTime"].value = 0.05  # 20 FPS step
+
+    def step_ae(dark_bin, bright_bin, bright_share, cur_f, prev_f):
+        bins = [0] * 64
+        bins[dark_bin] = int(2000 * (1.0 - bright_share))
+        bins[bright_bin] = int(2000 * bright_share)
+        cur_state = ae_buf.read()[256:288]
+        payload = pack("64I", *bins) + cur_state + bytes(224)
+        ae_buf.write(payload)
+        ae_cs["endFlashIntensity"].value = cur_f
+        ae_cs["previousEndFlashIntensity"].value = prev_f
+        ae_cs.run(1, 1, 1)
+        ctx.memory_barrier()
+        return unpack("4f", ae_buf.read()[256:272])[0]
+
+    # Settle in dark deep space, then inject a dramatic 12-frame flash surge and 12-frame decay.
+    for _ in range(15):
+        base_exp = step_ae(18, 36, 0.25, 0.0, 0.0)
+    min_during_flash = base_exp
+    prev_i = 0.0
+    for step_idx in range(1, 13):
+        cur_i = min(1.0, step_idx / 4.0)
+        exp_v = step_ae(26, 46, 0.55, cur_i, prev_i)
+        min_during_flash = min(min_during_flash, exp_v)
+        prev_i = cur_i
+    for step_idx in range(1, 15):
+        cur_i = max(0.0, 1.0 - step_idx / 6.0)
+        exp_v = step_ae(18, 36, 0.25, cur_i, prev_i)
+        prev_i = cur_i
+    assert 0.62 <= min_during_flash <= 1.48 and 0.62 <= exp_v <= 1.48, (base_exp, min_during_flash, exp_v)
+    # Exposure stays composed during burst (never slams below 0.72x baseline) and recovers cleanly.
+    assert min_during_flash >= base_exp * 0.72, ("exposure pumped too hard during flash", base_exp, min_during_flash)
+    assert abs(exp_v - base_exp) < 0.16, ("exposure failed to recover cleanly", base_exp, exp_v)
+
+    print("PASS X12-13 End Flash sky, dynamic shading, aligned PCSS/SSBO2, reflections, Mie, TAA & auto-exposure")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     shadow_grid_buf = context.buffer(bytes(64))
@@ -800,4 +1174,5 @@ if __name__ == "__main__":
     check_clouds(context)
     check_fire_and_emissives(context)
     check_shadow_grid_and_joint_integration(context)
+    check_end_flash(context)
 

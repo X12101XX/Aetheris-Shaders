@@ -42,7 +42,14 @@ const float centerDepthHalflife     = 1.0;
 #define EMISSIVE_INTENSITY 1.25      // [0.75 1.0 1.25 1.5 2.0]
 #define FIRE_EFFECTS
 #define LIGHTNING_EFFECTS
+
+// ------------------------------------------------------------------------------
+// Deep-Space End Dimension & End Flash (Minecraft 1.21.9+ / 26.x Iris)
+// ------------------------------------------------------------------------------
 #define END_BRIGHTNESS 1.0           // [0.6 0.8 1.0 1.25 1.5 1.8]
+#define END_FLASH_EFFECTS
+#define END_FLASH_STRENGTH 1.0       // [0.4 0.7 1.0 1.3 1.6]
+#define END_FLASH_QUALITY 2          // [1 2 3]
 
 // ------------------------------------------------------------------------------
 // Nether Fantasy Dimension

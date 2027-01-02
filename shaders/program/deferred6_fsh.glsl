@@ -56,6 +56,11 @@ uniform vec3 moonPosition;
 uniform vec3 shadowLightPosition;
 uniform vec3 fogColor;
 uniform vec4 lightningBoltPosition;
+#ifdef DIMENSION_END
+uniform vec3 endFlashPosition;
+uniform float endFlashIntensity;
+uniform float previousEndFlashIntensity;
+#endif
 uniform float frameTimeCounter;
 uniform float rainStrength;
 uniform float thunderStrength;
@@ -123,6 +128,9 @@ void main() {
 #ifdef DIMENSION_END
     vec3 endLightView = dot(shadowLightPosition, shadowLightPosition) > 0.01 ? shadowLightPosition : sunPosition;
     vec3 sunDir  = viewDirToWorld(safeNormalize(endLightView), gbufferModelViewInverse);
+    EndFlashState endFlash = computeEndFlashState(
+        endFlashPosition, endFlashIntensity, previousEndFlashIntensity, gbufferModelViewInverse
+    );
 #else
     vec3 sunDir  = viewDirToWorld(safeNormalize(sunPosition), gbufferModelViewInverse);
 #endif
@@ -150,6 +158,9 @@ void main() {
         vec3 worldRay = viewDirToWorld(viewRay, gbufferModelViewInverse);
 
         vec3 skyCol = computeSkyColor(worldRay, atm, frameTimeCounter, moonPhase, true);
+#ifdef DIMENSION_END
+        skyCol += computeEndFlashSky(worldRay, endFlash, frameTimeCounter, false);
+#endif
 #ifdef DIMENSION_NETHER
         vec3 finalSky = skyCol;
 #else
@@ -274,13 +285,18 @@ void main() {
         mat4 shadowView = resolveStableShadowView(shadowModelView, shadowProjection, cameraPosition,
                                                   float(shadowMapResolution));
         float playerOcclusion;
+#ifdef DIMENSION_END
+        vec3 shadowLightDir = sunDir;
+#else
+        vec3 shadowLightDir = atm.lightDir;
+#endif
         // Thin two-sided grass/leaf quads stay sunlit on their backlit side;
         // solid blocks retain their true outward geometric normal.
-        vec3 shadowGeoN = ((matId == MAT_FOLIAGE || matId == MAT_LEAVES) && dot(worldGeoN, atm.lightDir) < 0.0)
+        vec3 shadowGeoN = ((matId == MAT_FOLIAGE || matId == MAT_LEAVES) && dot(worldGeoN, shadowLightDir) < 0.0)
                         ? -worldGeoN : worldGeoN;
         shadowTrans = sampleShadowMap(
             shadowtex0, shadowtex1, shadowcolor0, shadowcolor1,
-            feetPos, shadowGeoN, atm.lightDir,
+            feetPos, shadowGeoN, shadowLightDir,
             shadowView, shadowProjection,
             frameTimeCounter, cameraPosition, true, playerOcclusion
         );
@@ -290,6 +306,11 @@ void main() {
         float historyWeight = (matId == MAT_ENTITY)
             ? 0.0
             : shadowHistoryWeight(feetPos, shadowView, shadowProjection, playerOcclusion);
+#ifdef DIMENSION_END
+        if (endFlash.transient > 0.08) {
+            historyWeight = 0.0;
+        }
+#endif
         if (historyWeight > 0.0 && shadowTrans.r == shadowTrans.g && shadowTrans.g == shadowTrans.b) {
             float vis = resolveObjectShadow(shadowTrans.r, feetPos, cameraPosition - previousCameraPosition,
                                             1.0, historyWeight, frameCounter);
@@ -311,7 +332,25 @@ void main() {
 #endif
     }
 
+#ifdef DIMENSION_END
+    // Smoothly bridge steady starlight shadows across shadowModelView basis handovers
+    float basisSettle = shadowBasisSettle();
+    vec3 steadyShadow = mix(vec3(0.68), shadowTrans, mix(basisSettle, 1.0, smoothstep(0.02, 0.14, endFlash.rawIntensity)));
+    vec3 steadyDirectCol = atm.directColor * mix(1.0, 0.68, endFlash.burst);
+    directLight = evaluateDirectPBR(mat, worldSurfN, worldGeoN, V, atm.lightDir, steadyDirectCol, steadyShadow * skyGate, matId);
+
+    if (endFlash.isActive) {
+        bool flashShadowSynced = !isHand && endFlash.hasDir && (dot(sunDir, endFlash.dir) > 0.985);
+        float openFlashSky = isHand ? 0.82 : mix(0.20, 1.0, skyRTVis);
+        vec3 flashShadow = flashShadowSynced
+            ? shadowTrans
+            : vec3(mix(0.42, 1.0, aoContactSky.g) * openFlashSky);
+        vec3 flashRad = getEndFlashDirectRadiance(endFlash);
+        directLight += evaluateDirectPBR(mat, worldSurfN, worldGeoN, V, endFlash.dir, flashRad, flashShadow, matId);
+    }
+#else
     directLight = evaluateDirectPBR(mat, worldSurfN, worldGeoN, V, atm.lightDir, atm.directColor, shadowTrans * skyGate, matId);
+#endif
 #else
     // Deep, moody volcanic cavern relief: intentionally low so true RT lava/fire/soul/portal light dominates!
     float lavaProximity = exp(-max(worldPos.y - 31.0, 0.0) * 0.038) * smoothstep(130.0, 118.0, worldPos.y);
@@ -411,6 +450,17 @@ void main() {
     vec3 F0 = computeF0(mat);
     vec3 ambSpecF = fresnelSchlickRoughness(NdotV, F0, mat.roughness);
     ambientLight += ambSpecF * (atm.ambientSky * skyVis + minAmbient) * (0.20 * INV_PI * combinedAO);
+#ifdef DIMENSION_END
+    if (endFlash.isActive) {
+        float openFlashSky = isHand ? 0.65 : mix(0.20, 1.0, skyRTVis);
+        vec3 flashAmbBounce = computeEndFlashDirectionalBounce(worldSurfN, openFlashSky, combinedAO, endFlash);
+        ambientLight += kDAmbient * flashAmbBounce;
+        ambientLight += ambSpecF * flashAmbBounce * (0.35 * INV_PI);
+        if (!isHand && matId == MAT_POLISHED && luminance(mat.albedo) < 0.08) {
+            ambientLight += computeEndFlashObsidianRim(worldSurfN, V, openFlashSky, combinedAO, endFlash);
+        }
+    }
+#endif
 
     // --------------------------------------------------------------------------
     // 5. Pure Ray-Traced True-Colored Blocklight & Multi-Bounce Diffuse GI

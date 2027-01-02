@@ -11,6 +11,8 @@ layout(std430, binding = 2) readonly buffer ShadowGridState {
     vec2 shadowGridPhase;
     uint shadowGridInitialized;
     uint shadowGridFrame;
+    vec4 shadowBasisAxis;
+    vec4 shadowBasisFlags;
 };
 
 // Uses the differentially integrated camera-motion grid phase when available,
@@ -24,6 +26,16 @@ mat4 resolveStableShadowView(mat4 mv, mat4 proj, vec3 camera, float resolution) 
         return mv;
     }
     return stableShadowView(mv, proj, camera, resolution);
+}
+
+bool shadowBasisJumped() {
+    return (shadowGridInitialized != 0u) && (shadowBasisFlags.x > 0.5);
+}
+
+float shadowBasisSettle() {
+    if (shadowGridInitialized == 0u) return 1.0;
+    float s = shadowBasisAxis.w;
+    return (isnan(s) || isinf(s)) ? 1.0 : saturate(s);
 }
 
 #endif

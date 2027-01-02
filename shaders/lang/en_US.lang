@@ -16,6 +16,8 @@ screen.WORLD = World & Materials
 screen.WORLD.comment = Configure waving foliage, Auto-PBR, LabPBR support, micro-normals & ore glow.
 screen.NETHER = Fantasy Nether
 screen.NETHER.comment = Configure 5-biome fantasy Nether atmosphere, 3D volumetric cavern mist & bioluminescence.
+screen.END = Deep-Space End
+screen.END.comment = Configure Deep-Space End starlight luminance and End Flash cosmic pulse & dynamic shading effects.
 screen.POST = Post-Processing & Color
 screen.POST.comment = Configure TAA, sharpening, HDR bloom, filmic tone mapping & color grading.
 
@@ -119,6 +121,18 @@ option.NETHER_BIOME_ATMOSPHERE = 5-Biome Fantasy Atmosphere
 option.NETHER_BIOME_ATMOSPHERE.comment = Smoothly adapts Nether lighting, mist & sky across Wastes, Crimson, Warped, Soul Sand Valley & Basalt Deltas.
 option.NETHER_BIOLUMINESCENCE = Bioluminescent Flora & Astral Veils
 option.NETHER_BIOLUMINESCENCE.comment = Adds pulsing bioluminescent veins on Crimson/Warped stems, glowing fungal accents, vivid spores & ethereal sky ribbons.
+
+option.END_BRIGHTNESS = End Starlight Brightness
+option.END_BRIGHTNESS.comment = Adjusts overall direct starlight, ambient fill, and deep-space sky luminance in The End.
+option.END_FLASH_EFFECTS = End Flash Cosmic Pulse & Dynamic Shading
+option.END_FLASH_EFFECTS.comment = Supports Minecraft 1.21.9+ / 26.x End Flash events with a cool deep-space coronal pulse, directional terrain/obsidian shading, shadows & reflection sync (safely inactive on older MC).
+option.END_FLASH_STRENGTH = End Flash Shading Intensity
+option.END_FLASH_STRENGTH.comment = Scales End Flash sky corona brilliance, directional dynamic surface shading, and void forward Mie scattering.
+option.END_FLASH_QUALITY = End Flash Detail Quality
+option.END_FLASH_QUALITY.comment = Controls the complexity of End Flash coronal filaments, expanding ionization rings, and atmospheric scatter.
+value.END_FLASH_QUALITY.1 = Fast
+value.END_FLASH_QUALITY.2 = High
+value.END_FLASH_QUALITY.3 = Ultra
 
 option.TAA_ENABLED = Temporal Anti-Aliasing (TAA)
 option.CAS_SHARPENING = Adaptive Sharpening (CAS)

@@ -11,6 +11,9 @@
 uniform sampler2D colortex0;
 uniform float viewWidth;
 uniform float viewHeight;
+#ifdef DIMENSION_END
+uniform float endFlashIntensity;
+#endif
 
 in vec2 texcoord;
 
@@ -42,6 +45,13 @@ vec4 extractBloom(vec2 uv, vec2 texel, float effExp) {
     }
 
     float threshold = 1.18;
+#ifdef DIMENSION_END
+#ifdef END_FLASH_EFFECTS
+    float efBloom = (isnan(endFlashIntensity) || isinf(endFlashIntensity)) ? 0.0 : clamp(endFlashIntensity, 0.0, 1.0);
+    // Keep flash sky corona & specular glints blooming crisply without washing lit End Stone terrain
+    threshold = mix(1.18, 1.44, efBloom);
+#endif
+#endif
     float knee = 0.52;
     float soft = clamp(energy - threshold + knee, 0.0, 2.0 * knee);
     soft = (soft * soft) / max(4.0 * knee, 1e-4);
