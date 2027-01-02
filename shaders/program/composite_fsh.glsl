@@ -310,12 +310,16 @@ void resolveTranslucency(bool hasOverlay) {
                 }
                 vec3 skyRefl = vec3(0.0);
                 if (voxelRT.a < 0.995 && worldRT.a < 0.995) {
+#ifdef DIMENSION_END
+                    skyRefl = min(computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, true, shadowVis * directVis, 0.0024), vec3(3.4)) * skyVis;
+#else
                     skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, true, shadowVis * directVis) * skyVis;
 #ifndef DIMENSION_NETHER
                     if (ssrWeight > 0.0 && worldRefl.y > 0.015 && skyVis > 0.08) {
                         vec4 reflClouds = renderFastCloudReflection(worldRefl, worldPos, atm, frameTimeCounter) * ssrWeight;
                         skyRefl = skyRefl * (1.0 - reflClouds.a) + reflClouds.rgb * skyVis;
                     }
+#endif
 #endif
                     skyRefl += atm.ambientGround * 0.08 * (1.0 - skyVis) + voxelProbe * 0.12 * (1.0 - skyVis * 0.7);
                 }
@@ -494,6 +498,9 @@ void resolveTranslucency(bool hasOverlay) {
             vec3 lavaRefl = atm.netherLavaGlow * (0.06 + 0.18 * lavaProx);
             skyRefl = mix(lavaRefl, max(nSky, atm.ambientSky * 0.20 * INV_PI), smoothstep(-0.35, 0.40, worldRefl.y))
                     + voxelProbe * 0.14;
+#elif defined(DIMENSION_END)
+            vec3 eSky = min(computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, true, 1.0, 0.0028), vec3(3.4));
+            skyRefl = max(eSky, atm.ambientSky * 0.35 * INV_PI) + voxelProbe * 0.10;
 #else
             skyRefl = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, false) * skyVis
                     + atm.ambientGround * 0.08 * (1.0 - skyVis)

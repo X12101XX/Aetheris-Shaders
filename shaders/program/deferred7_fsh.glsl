@@ -201,10 +201,15 @@ void main() {
                 vec3 upperCavern = max(netherSky, atm.ambientSky * 0.18 * INV_PI);
                 skyFallback = mix(lavaSeaRefl, upperCavern, reflUp);
 #elif defined(DIMENSION_END)
-                vec3 endSky = min(computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, effSmooth > 0.62), vec3(2.2));
+                float reflPxAngle = mix(0.012, 0.0016, smoothstep(0.45, 0.96, effSmooth));
+                bool showEndCelestials = effSmooth > 0.48;
+                vec3 endSkyRaw = computeSkyColor(worldRefl, atm, frameTimeCounter, moonPhase, showEndCelestials, 1.0, reflPxAngle);
+                vec3 endSky = min(endSkyRaw, vec3(3.4));
                 float reflUp = worldRefl.y * 0.5 + 0.5;
-                vec3 endBounce = mix(atm.ambientGround * 0.46, atm.ambientSky * 0.58, reflUp) * INV_PI;
-                skyFallback = max(endSky, endBounce);
+                vec3 endBounce = mix(atm.ambientGround * 0.42, atm.ambientSky * 0.55, reflUp) * INV_PI;
+                // Smoothly blend celestials in over roughness so obsidian reflections never pop
+                float celMix = smoothstep(0.48, 0.70, effSmooth);
+                skyFallback = max(mix(endBounce, endSky, showEndCelestials ? celMix : 0.0), endBounce);
 #else
                 float skyVis = safePow(saturate(skyLight), 2.0);
                 float upMask = smoothstep(-0.18, 0.22, worldRefl.y);

@@ -16,6 +16,8 @@ screen.WORLD = World & Materials
 screen.WORLD.comment = Configure waving foliage, Auto-PBR, LabPBR support, micro-normals & ore glow.
 screen.NETHER = Fantasy Nether
 screen.NETHER.comment = Configure 5-biome fantasy Nether atmosphere, 3D volumetric cavern mist & bioluminescence.
+screen.END = Deep-Space End
+screen.END.comment = Configure real deep-space galaxies, Gargantua black hole lensing & celestial orbit mode in The End.
 screen.POST = Post-Processing & Color
 screen.POST.comment = Configure TAA, sharpening, HDR bloom, filmic tone mapping & color grading.
 
@@ -119,6 +121,22 @@ option.NETHER_BIOME_ATMOSPHERE = 5-Biome Fantasy Atmosphere
 option.NETHER_BIOME_ATMOSPHERE.comment = Smoothly adapts Nether lighting, mist & sky across Wastes, Crimson, Warped, Soul Sand Valley & Basalt Deltas.
 option.NETHER_BIOLUMINESCENCE = Bioluminescent Flora & Astral Veils
 option.NETHER_BIOLUMINESCENCE.comment = Adds pulsing bioluminescent veins on Crimson/Warped stems, glowing fungal accents, vivid spores & ethereal sky ribbons.
+
+option.END_BRIGHTNESS = End Starlight Brightness
+option.END_BRIGHTNESS.comment = Adjusts overall direct starlight, cool orbital fill, and deep-space galaxy sky luminance in The End.
+option.END_SKY_QUALITY = End Deep-Space Sky Detail
+option.END_SKY_QUALITY.comment = Controls real-universe deep-space galaxy count (M31, M51, M104, M101, M33, Cartwheel), starfield layers, and gravitational lensing fidelity.
+value.END_SKY_QUALITY.1 = Fast (3 Hero Galaxies)
+value.END_SKY_QUALITY.2 = High (6 Real Galaxies)
+value.END_SKY_QUALITY.3 = Ultra (Enhanced Lensing & Dust)
+option.END_BLACKHOLE = Gargantua Black Hole
+option.END_BLACKHOLE.comment = Renders the dynamic Gargantua black hole with rotating Keplerian accretion plasma, Doppler beaming & live gravitational lensing; disable for a deep-space eclipse.
+option.END_BLACKHOLE_ORBIT = Gargantua Orbit Mode
+option.END_BLACKHOLE_ORBIT.comment = Controls how fast Gargantua orbits along its tilted celestial track as The End's time anchor, bending background stars and real galaxies as it passes.
+value.END_BLACKHOLE_ORBIT.0 = Static Locked
+value.END_BLACKHOLE_ORBIT.1 = Celestial Slow (30m/orbit)
+value.END_BLACKHOLE_ORBIT.2 = Standard Orbit (12m/orbit)
+value.END_BLACKHOLE_ORBIT.3 = Fast Showcase (3m/orbit)
 
 option.TAA_ENABLED = Temporal Anti-Aliasing (TAA)
 option.CAS_SHARPENING = Adaptive Sharpening (CAS)

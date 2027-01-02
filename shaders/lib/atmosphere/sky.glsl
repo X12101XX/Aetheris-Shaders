@@ -7,6 +7,9 @@
 
 #include "/lib/settings.glsl"
 #include "/lib/util/math.glsl"
+#ifdef DIMENSION_END
+#include "/lib/atmosphere/end_sky.glsl"
+#endif
 
 struct AtmosphereParams {
     vec3 sunDir;
@@ -209,11 +212,7 @@ NetherMood computeNetherMood(vec3 vanillaFogSrgb) {
 }
 #endif
 
-// Iconic eye-level direction for the End Gargantua Black Hole (~24 deg elevation,
-// looming majestically behind the Obsidian Pillars from the End spawn platform)
-vec3 getEndBlackHoleDir() {
-    return safeNormalize(vec3(-0.72, 0.41, -0.56));
-}
+// End Gargantua orbit helpers live in /lib/atmosphere/end_sky.glsl (included under DIMENSION_END)
 
 AtmosphereParams computeAtmosphereParams(vec3 sunWorldDir, vec3 moonWorldDir, float rainStrength, float thunderStrength) {
     AtmosphereParams a;
@@ -437,34 +436,35 @@ vec3 computeAurora(vec3 dir, float time, float visibility) {
 
 #ifdef DIMENSION_END
 // ------------------------------------------------------------------------------
-// Shimmering End Void Aurora Curtains (Astral Violet -> Magenta -> Cyan Ribbons)
+// Delicate Deep-Space Orbital Light Veils (Steel-Cyan -> Frost-Silver -> Pale Amber)
 // ------------------------------------------------------------------------------
 vec3 computeEndVoidAurora(vec3 dir, float time, float eb) {
-    if (dir.y < 0.02 || dir.y > 0.72) return vec3(0.0);
-    vec2 p = dir.xz / (dir.y + 0.26);
+    if (dir.y < 0.03 || dir.y > 0.68) return vec3(0.0);
+    float t = mod(time, 3600.0);
+    vec2 p = dir.xz / (dir.y + 0.30);
     vec3 aura = vec3(0.0);
     for (int i = 0; i < 4; i++) {
-        float fi = float(i) / 4.0;
-        vec2 q = p * (1.15 + fi * 0.38);
-        float wave = sin(q.x * 1.6 - time * 0.14 + cos(q.y * 1.2 + time * 0.10) * 1.3);
-        float ribbon = exp(-abs(q.y * 0.62 + wave * 0.85 + 0.35) * 4.2);
-        float rays = 0.45 + 0.55 * sin(q.x * 14.0 + wave * 4.2 - time * 0.48 + fi * 2.4);
-        float n = valueNoise2D(q * 1.9 + vec2(-time * 0.05, time * 0.04));
-        float dens = ribbon * rays * smoothstep(0.28, 0.85, n);
+        float fi = float(i) * 0.25;
+        vec2 q = p * (1.10 + fi * 0.34);
+        float wave = sin(q.x * 1.45 - t * 0.08 + cos(q.y * 1.15 + t * 0.06) * 1.25);
+        float ribbon = exp(-abs(q.y * 0.58 + wave * 0.78 + 0.32) * 4.6);
+        float rays = 0.55 + 0.45 * sin(q.x * 11.5 + wave * 3.6 - t * 0.28 + fi * 2.2);
+        float n = valueNoise2D(q * 1.75 + vec2(-t * 0.03, t * 0.025));
+        float dens = ribbon * rays * smoothstep(0.34, 0.86, n);
 
-        vec3 col = mix(vec3(0.36, 0.12, 0.78), vec3(0.62, 0.26, 0.88), fi);
-        col = mix(col, vec3(0.42, 0.58, 0.96), smoothstep(0.50, 1.0, fi));
-        aura += col * dens * (1.0 - fi * 0.38);
+        vec3 col = mix(vec3(0.10, 0.30, 0.48), vec3(0.50, 0.64, 0.78), fi);
+        col = mix(col, vec3(0.76, 0.64, 0.46), smoothstep(0.58, 1.0, fi) * 0.48);
+        aura += col * dens * (1.0 - fi * 0.42);
     }
-    float mask = smoothstep(0.03, 0.22, dir.y) * smoothstep(0.68, 0.28, dir.y);
-    return aura * 0.072 * eb * mask;
+    float mask = smoothstep(0.04, 0.22, dir.y) * smoothstep(0.64, 0.28, dir.y);
+    return aura * (0.032 * eb * mask);
 }
 #endif
 
 // ------------------------------------------------------------------------------
 // Complete Atmospheric Sky Evaluation
 // ------------------------------------------------------------------------------
-vec3 computeSkyColor(vec3 worldDir, AtmosphereParams a, float time, int moonPhase, bool includeCelestials, float diskVisibility) {
+vec3 computeSkyColor(vec3 worldDir, AtmosphereParams a, float time, int moonPhase, bool includeCelestials, float diskVisibility, float pixelAngle) {
     vec3 dir = safeNormalize(worldDir);
 
 #ifdef DIMENSION_NETHER
@@ -540,188 +540,16 @@ vec3 computeSkyColor(vec3 worldDir, AtmosphereParams a, float time, int moonPhas
     return max(netherSky, vec3(0.0));
 #elif defined(DIMENSION_END)
     float eb = float(END_BRIGHTNESS);
-    vec3 bhDir = getEndBlackHoleDir();
-    float cosBH = dot(dir, bhDir);
-    float bhAngle = acos(clamp(cosBH, -1.0, 1.0));
-    float bhRadius = 0.076;
-
-    // Subtle gravitational lensing deflection of background cosmos around Gargantua
-    vec3 skyDir = dir;
+    vec3 endSky = computeEndSkyColor(dir, a.skyZenith, a.skyHorizon, a.lightDir, time, includeCelestials, diskVisibility, pixelAngle);
+    // Subtle restrained orbital light veil (kept outside lensed stars/black hole)
+    vec3 veil = computeEndVoidAurora(dir, time, eb);
 #ifdef END_BLACKHOLE
-    if (includeCelestials && bhAngle < 0.44 && bhAngle > 0.002) {
-        float lensPull = (bhRadius * bhRadius) / max(bhAngle * bhAngle, bhRadius * bhRadius * 0.95);
-        vec3 awayFromBH = safeNormalize(dir - bhDir * cosBH);
-        skyDir = safeNormalize(dir - awayFromBH * (lensPull * 0.12 * smoothstep(0.44, 0.10, bhAngle)));
-    }
-#endif
-
-    // 1. Deep Velvet Abyssal Cosmic Space Base
-    float h = abs(skyDir.y);
-    vec3 endSky = mix(a.skyHorizon, a.skyZenith, safePow(saturate(h), 0.42));
-
-    // 2. Refined Anisotropic Galactic Dust Filaments + Dark Molecular Rifts (JWST / Hubble aesthetic, zero tie-dye blobs!)
-    vec3 galAxis = safeNormalize(vec3(0.36, 0.72, 0.59));
-    vec3 galT1   = safeNormalize(cross(vec3(0.0, 1.0, 0.0), galAxis));
-    vec3 galT2   = safeNormalize(cross(galAxis, galT1));
-    float galPlane = dot(skyDir, galAxis);
-    float galBand  = exp(-sq(galPlane * 3.1));
-    float galSpur  = exp(-sq(dot(skyDir, safeNormalize(vec3(-0.62, 0.56, 0.55))) * 4.6)) * 0.38;
-    float bandMask = saturate(galBand + galSpur);
-
-    if (bandMask > 0.015) {
-        // Stretch coordinates along the galactic stream so cosmic clouds form sleek wispy filaments
-        vec3 streamP = vec3(dot(skyDir, galT1) * 2.4, galPlane * 7.2, dot(skyDir, galT2) * 3.2);
-        float warp1  = fbm3D(streamP * 0.75 + vec3(time * 0.003, 0.0, -time * 0.002), 3);
-        float nebMid = fbm3D(streamP * 1.35 + vec3(warp1 * 1.15, -warp1 * 0.55, time * 0.004), 4);
-        float nebFin = fbm3D(streamP * 2.90 - vec3(warp1 * 0.65, time * 0.005, 0.0), 3);
-        // Fine gossamer filaments + crisp dark molecular dust lanes
-        float wisp     = safePow(saturate(1.0 - abs(nebMid * 2.0 - 1.0)), 3.2);
-        float fineDust = safePow(smoothstep(0.45, 0.86, nebFin), 2.1);
-        float veil     = smoothstep(0.36, 0.82, nebMid) * 0.55;
-        float darkRift = smoothstep(0.44, 0.68, fbm3D(streamP * 1.85 + vec3(3.1, -1.7, 2.4), 3));
-
-        // Cohesive royal-indigo -> dusty orchid-violet -> starlight silver-lavender palette
-        vec3 deepIndigo = vec3(0.11, 0.05, 0.34);
-        vec3 dustyPlum  = vec3(0.36, 0.14, 0.56);
-        vec3 starSilk   = vec3(0.56, 0.44, 0.80);
-        vec3 saphHint   = vec3(0.16, 0.32, 0.68);
-        vec3 nebCol = mix(deepIndigo, dustyPlum, smoothstep(0.35, 0.78, nebMid));
-        nebCol = mix(nebCol, saphHint, smoothstep(0.56, 0.86, nebFin) * 0.35);
-        nebCol = mix(nebCol, starSilk, wisp * 0.55);
-
-        float nebIntensity = (veil * 0.085 + wisp * 0.095 + fineDust * 0.065) * bandMask * (1.0 - darkRift * 0.86);
-        endSky += nebCol * nebIntensity * eb;
-    }
-
-    // 3. Shimmering Void Aurora Curtains
-    endSky += computeEndVoidAurora(skyDir, time, eb);
-
-    // 4. Dense Multi-Colored 3-Layer Starfield with 4-Point Diffraction Sparkles
-    vec2 endUV = skyDir.xz / (abs(skyDir.y) + 0.45);
-    // Layer 1: Hero brilliant jewel stars (sapphire, diamond-white, gold, amethyst, coral)
-    vec2 c1 = floor(endUV * 135.0);
-    vec2 f1 = fract(endUV * 135.0) - 0.5;
-    vec2 j1 = (hash22(c1 + 5.1) - 0.5) * 0.62;
-    float h1 = hash12(c1 + 11.7);
-    if (h1 > 0.978) {
-        vec2 df = f1 - j1;
-        float d1 = length(df);
-        float tw1 = 0.70 + 0.30 * sin(time * (2.4 + fract(h1 * 71.0) * 3.8) + h1 * 90.0);
-        float core1 = exp(-d1 * d1 * 210.0) * smoothstep(0.978, 0.999, h1);
-        // Subtle 4-point optical diffraction cross on the brightest hero stars
-        float crossRays = (exp(-abs(df.x) * 48.0 - abs(df.y) * 9.0) + exp(-abs(df.y) * 48.0 - abs(df.x) * 9.0))
-                        * smoothstep(0.991, 0.999, h1) * 0.38;
-        float temp = fract(h1 * 37.3);
-        vec3 sCol1 = mix(vec3(0.56, 0.82, 1.0), vec3(1.0, 0.92, 0.72), smoothstep(0.0, 0.55, temp));
-        sCol1 = mix(sCol1, vec3(0.92, 0.64, 1.0), smoothstep(0.60, 1.0, temp));
-        endSky += sCol1 * (core1 * 4.8 + crossRays * 2.2) * tw1 * eb;
-    }
-    // Layer 2: Crisp mid-magnitude starfield
-    vec2 c2 = floor(endUV * 265.0);
-    vec2 f2 = fract(endUV * 265.0) - 0.5;
-    vec2 j2 = (hash22(c2 + 19.7) - 0.5) * 0.55;
-    float h2 = hash12(c2 + 43.3);
-    if (h2 > 0.968) {
-        float d2 = length(f2 - j2);
-        float core2 = exp(-d2 * d2 * 165.0) * smoothstep(0.968, 0.998, h2);
-        vec3 sCol2 = mix(vec3(0.72, 0.80, 1.0), vec3(0.98, 0.88, 1.0), fract(h2 * 19.3));
-        endSky += sCol2 * core2 * 1.95 * eb;
-    }
-    // Layer 3: Galactic stardust concentrated inside the nebula band
-    vec2 c3 = floor(endUV * 440.0);
-    vec2 f3 = fract(endUV * 440.0) - 0.5;
-    float h3 = hash12(c3 + 89.1);
-    if (h3 > 0.955) {
-        float d3 = length(f3);
-        float core3 = exp(-d3 * d3 * 135.0) * smoothstep(0.955, 0.997, h3);
-        endSky += vec3(0.76, 0.72, 1.0) * core3 * (0.45 + 1.15 * bandMask) * eb;
-    }
-
-    // 5. Monumental Interstellar Gargantua Black Hole (Eye-Level Centerpiece)
     if (includeCelestials) {
-#ifdef END_BLACKHOLE
-        if (bhAngle < 0.58) {
-            vec3 bhRight = safeNormalize(cross(vec3(0.0, 1.0, 0.0), bhDir));
-            vec3 bhUp    = safeNormalize(cross(bhDir, bhRight));
-            vec2 bhLocal = vec2(dot(dir, bhRight), dot(dir, bhUp));
-
-            // Tilt accretion plane ~17 degrees across the sky behind the Obsidian Pillars
-            vec2 dUV = vec2(bhLocal.x * 0.9563 - bhLocal.y * 0.2924,
-                            bhLocal.x * 0.2924 + bhLocal.y * 0.9563);
-
-            // Event Horizon pitch-black shadow core
-            float eventHorizon = smoothstep(bhRadius * 1.03, bhRadius * 0.94, bhAngle);
-            endSky = mix(endSky, vec3(0.0005, 0.0003, 0.0014), eventHorizon);
-
-            // Equatorial foreshortened accretion disk (passes IN FRONT of lower shadow!)
-            float rIn  = bhRadius * 1.10;
-            float rOut = bhRadius * 4.05;
-            float eqR  = length(vec2(dUV.x, dUV.y * 5.2));
-            float radT = saturate((eqR - rIn) / max(rOut - rIn, 0.01));
-            float eqThick = mix(0.009, 0.023, radT);
-            float eqRadial = smoothstep(rIn * 0.82, rIn * 1.05, eqR) * smoothstep(rOut, rIn * 1.38, eqR);
-            float eqProfile = exp(-sq(dUV.y / max(eqThick, 0.003))) * eqRadial;
-            float frontMask = smoothstep(0.018, -0.008, dUV.y);
-            float eqVisible = max(1.0 - eventHorizon, frontMask);
-
-            // Gravitationally-lensed upper & lower Einstein arches bending around the poles
-            float archR = length(vec2(dUV.x * 0.94, dUV.y * 1.02));
-            float outsideCore = smoothstep(bhRadius * 0.92, bhRadius * 1.03, bhAngle);
-            float upperArch = (exp(-abs(archR - bhRadius * 1.13) * 34.0)
-                            +  exp(-abs(archR - bhRadius * 1.32) * 16.0) * 0.52)
-                            * smoothstep(-0.012, 0.032, dUV.y) * outsideCore;
-            float lowerArch = exp(-abs(archR - bhRadius * 1.08) * 46.0)
-                            * smoothstep(0.012, -0.028, dUV.y) * outsideCore * 0.68;
-
-            // Animated swirling Keplerian plasma filaments (zero atan(0,0) NaN risk)
-            float safeDX = (abs(dUV.x) + abs(dUV.y)) > 1e-5 ? dUV.x : 1.0;
-            float diskTheta = atan(dUV.y * 3.2, safeDX);
-            float shear = fbm2D(vec2(eqR * 25.0 - time * 0.22, diskTheta * 1.5 + 1.35 / max(eqR, 0.04) - time * 0.35), 3);
-            float fineRings = 0.65 + 0.35 * sin(eqR * 115.0 - time * 1.15 + shear * 6.0);
-            float plasma = mix(0.48, 1.48, smoothstep(0.22, 0.80, shear)) * fineRings;
-
-            // Relativistic Doppler beaming: approaching left side hotter/brighter, right warmer/deeper
-            float doppler = mix(1.52, 0.64, smoothstep(-bhRadius * 2.2, bhRadius * 2.2, dUV.x));
-            float blueShift = smoothstep(bhRadius * 1.6, -bhRadius * 1.6, dUV.x);
-
-            // Radial thermal-cosmic accretion palette: white-gold ISCO -> orchid-magenta -> celestial sapphire
-            vec3 innerHot = mix(vec3(1.00, 0.80, 0.56), vec3(0.96, 0.93, 1.00), blueShift * 0.55);
-            vec3 midOrch  = vec3(0.80, 0.34, 0.98);
-            vec3 outerSap = vec3(0.28, 0.52, 0.96);
-            vec3 diskCol  = mix(innerHot, midOrch, smoothstep(0.04, 0.48, radT));
-            diskCol       = mix(diskCol, outerSap, smoothstep(0.46, 0.96, radT));
-
-            // Razor-sharp incandescent Photon Ring hugging the event horizon
-            float photonRing = exp(-abs(bhAngle - bhRadius * 1.015) * 145.0) * 10.2
-                             + exp(-abs(bhAngle - bhRadius * 1.06) * 40.0) * 1.85;
-            vec3 photonCol = mix(vec3(1.00, 0.92, 0.86), vec3(0.88, 0.82, 1.00), 0.45);
-
-            // Soft wide gravitational corona halo
-            float corona = exp(-bhAngle * 5.4) * 0.20 * smoothstep(0.58, 0.14, bhAngle);
-            vec3 coronaCol = mix(vec3(0.52, 0.24, 0.90), vec3(0.32, 0.48, 0.96), blueShift * 0.45);
-
-            // Composite front disk cleanly over black hole shadow + lensed arches & photon ring
-            float diskWeight = eqProfile * eqVisible * plasma * doppler;
-            float archWeight = (upperArch + lowerArch) * (0.72 + 0.45 * shear) * mix(1.32, 0.76, smoothstep(-bhRadius * 1.4, bhRadius * 1.4, dUV.x));
-            vec3 archCol = mix(innerHot, midOrch, smoothstep(bhRadius * 1.05, bhRadius * 1.45, archR));
-
-            endSky += photonCol * photonRing * (1.0 - frontMask * saturate(eqProfile * 1.4));
-            endSky += archCol * archWeight * 3.4;
-            endSky += diskCol * diskWeight * 5.2;
-            endSky += coronaCol * corona;
-        }
-#else
-        // Sleek high-contrast End Eclipse fallback when END_BLACKHOLE is toggled off
-        float cosE = dot(dir, a.lightDir);
-        float eAngle = acos(clamp(cosE, -1.0, 1.0));
-        float eCore = smoothstep(0.056, 0.048, eAngle);
-        float eRing = exp(-abs(eAngle - 0.058) * 68.0) * 6.5 + exp(-eAngle * 5.5) * 0.35;
-        vec3 eCol = mix(vec3(0.76, 0.46, 1.0), vec3(0.45, 0.88, 1.0), smoothstep(0.045, 0.14, eAngle));
-        endSky = mix(endSky, vec3(0.002, 0.001, 0.008), eCore);
-        endSky += eCol * eRing;
-#endif
+        float bhAng = acos(clamp(dot(dir, getEndBlackHoleDir(time)), -1.0, 1.0));
+        veil *= smoothstep(0.068, 0.115, bhAng);
     }
-    return max(endSky, vec3(0.0));
+#endif
+    return max(endSky + veil, vec3(0.0));
 #else
     // --- Overworld Physically-Inspired Atmospheric Scattering ---
     float up = saturate(dir.y);
@@ -817,8 +645,12 @@ vec3 computeSkyColor(vec3 worldDir, AtmosphereParams a, float time, int moonPhas
 #endif
 }
 
+vec3 computeSkyColor(vec3 worldDir, AtmosphereParams a, float time, int moonPhase, bool includeCelestials, float diskVisibility) {
+    return computeSkyColor(worldDir, a, time, moonPhase, includeCelestials, diskVisibility, 0.00135);
+}
+
 vec3 computeSkyColor(vec3 worldDir, AtmosphereParams a, float time, int moonPhase, bool includeCelestials) {
-    return computeSkyColor(worldDir, a, time, moonPhase, includeCelestials, 1.0);
+    return computeSkyColor(worldDir, a, time, moonPhase, includeCelestials, 1.0, 0.00135);
 }
 
 #endif

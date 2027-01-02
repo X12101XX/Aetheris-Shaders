@@ -781,6 +781,354 @@ def check_shadow_grid_and_joint_integration(ctx):
     print("PASS begin.csh ShadowGridState SSBO2 + grazing shadow gate + fire/history joint integration")
 
 
+def check_end_sky_and_gargantua(ctx):
+    """Verify X12-12 real deep-space galaxies, orbiting Gargantua, lensing & reflection sync."""
+    from math import isfinite
+
+    def build_end_screen(path, overrides=None, size=(1, 1), main=None):
+        raw = preprocess(str(ROOT / path)).replace("compatibility", "core")
+        raw = raw.replace("#define DIMENSION_OVERWORLD", "#define DIMENSION_END")
+        raw = raw.replace("#version 330 core\n", "#version 430 core\n", 1)
+        if "#define DIMENSION_END" not in raw:
+            raw = raw.replace("#version 430 core\n", "#version 430 core\n#define DIMENSION_END\n", 1)
+        frag = apply_overrides(raw, overrides or {})
+        if main is not None:
+            frag = frag[:frag.rindex("void main()")] + "void main() {" + main + "}"
+        s = object.__new__(Screen)
+        s.ctx = ctx
+        s.program = ctx.program(vertex_shader=VERTEX, fragment_shader=frag)
+        s.output = ctx.simple_framebuffer(size, dtype="f4")
+        s.vao = ctx.vertex_array(s.program, [])
+        s.textures = {}
+        s.size = size
+        identity = tuple(float(i % 5 == 0) for i in range(16))
+        values = {
+            "gbufferModelView": identity, "gbufferModelViewInverse": identity,
+            "gbufferProjection": (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, 0, 0, -0.1, 0),
+            "gbufferProjectionInverse": (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, -10, 0, 0, -1, 10),
+            "sunPosition": (0, 0.819, -0.574), "moonPosition": (0, -0.819, 0.574),
+            "shadowLightPosition": (0, 0.819, -0.574),
+            "viewWidth": size[0], "viewHeight": size[1], "far": 192.0,
+        }
+        for k, v in values.items():
+            if k in s.program:
+                s.program[k].value = v
+        for name in s.program:
+            kind = getattr(s.program[name], "gl_type", None)
+            if kind not in (0x8B5E, 0x8B5F, 0x8DD3):
+                continue
+            unit = len(s.textures)
+            if kind == 0x8DD3:
+                tex = ctx.texture3d((384, 256, 128), 1, bytes(384 * 256 * 128 * 4), dtype="u4")
+            elif kind == 0x8B5F:
+                tex = ctx.texture3d((128, 128, 128), 4, bytes(128 ** 3 * 4))
+            else:
+                tex = ctx.texture(size, 4, bytes(size[0] * size[1] * 16), dtype="f4")
+            s.textures[name] = tex
+            tex.repeat_x = tex.repeat_y = False
+            tex.use(unit)
+            s.program[name].value = unit
+        return s
+
+    # 1. Verify all 6 real galaxies, LOW/HIGH quality tiers, low-purple space base & 3600s orbit wrap.
+    probe_main = """
+        vec3 sunDir = normalize(vec3(0.0, 0.819, -0.574));
+        AtmosphereParams atm = computeAtmosphereParams(sunDir, -sunDir, 0.0, 0.0);
+        vec3 d = normalize(cameraPosition);
+        if (frameCounter == 1) {
+            outHDRColor = vec4(getEndBlackHoleDir(frameTimeCounter), 1.0);
+        } else if (frameCounter == 2) {
+            outHDRColor = vec4(evaluateEndRealGalaxies(d, 1.0), 1.0);
+        } else {
+            outHDRColor = vec4(computeSkyColor(d, atm, frameTimeCounter, 0, true, 1.0, 0.0014), 1.0);
+        }
+    """
+    q2 = build_end_screen("deferred6.fsh", {"END_SKY_QUALITY": 2, "END_BLACKHOLE_ORBIT": 2}, main=probe_main)
+    q1 = build_end_screen("deferred6.fsh", {"END_SKY_QUALITY": 1, "END_BLACKHOLE_ORBIT": 0}, main=probe_main)
+    no_bh = build_end_screen("deferred6.fsh", {"END_BLACKHOLE": False, "END_BLACKHOLE_ORBIT": 2}, main=probe_main)
+
+    def eval_probe(scr, vec, t=0.0, mode=0):
+        scr.program["cameraPosition"].value = vec
+        scr.program["frameTimeCounter"].value = t
+        scr.program["frameCounter"].value = mode
+        return unpack("4f", scr.draw())[:3]
+
+    galaxies = {
+        "M31": (-0.13962, 0.55848, -0.81778),
+        "M51": ( 0.71964, 0.61969, -0.30985),
+        "M104": (-0.76113, 0.54081, 0.36054),
+        "M101": (-0.02003, 0.87113, 0.49064),
+        "M33": ( 0.42126, 0.28084, -0.86259),
+        "Cartwheel": ( 0.62036, 0.42024, 0.66038),
+    }
+    for name, gdir in galaxies.items():
+        g2 = eval_probe(q2, gdir, 0.0, mode=2)
+        g1 = eval_probe(q1, gdir, 0.0, mode=2)
+        assert all(isfinite(c) and c >= 0.0 for c in g2), (name, g2)
+        assert sum(g2) > 0.65, (f"{name} galaxy too dim at Q2", g2)
+        if name in ("M31", "M51", "M104"):
+            assert sum(g1) > 0.65, (f"{name} hero galaxy missing at Q1", g1)
+        else:
+            assert sum(g1) < 1e-4, (f"{name} should be gated off at Q1", g1)
+
+    # Space background far from galaxies/BH stays deep, low-purple Xuan-cyan (R <= G < B).
+    void_col = eval_probe(q2, (0.0, -0.88, -0.47), 0.0, mode=0)
+    assert void_col[0] <= void_col[1] + 0.002 and void_col[1] < void_col[2] + 0.002, ("purple void cast", void_col)
+
+    # Orbit trajectory: moves smoothly in orbit mode 2, stays above horizon, wraps seamlessly at 3600s,
+    # and stays locked in static mode 0.
+    bh_t0    = eval_probe(q2, (0, 1, 0), 0.0, mode=1)
+    bh_t180  = eval_probe(q2, (0, 1, 0), 180.0, mode=1)
+    bh_t360  = eval_probe(q2, (0, 1, 0), 360.0, mode=1)
+    bh_t3600 = eval_probe(q2, (0, 1, 0), 3600.0, mode=1)
+    assert sum((a - b) ** 2 for a, b in zip(bh_t0, bh_t180)) > 0.25, ("BH did not orbit", bh_t0, bh_t180)
+    assert sum((a - b) ** 2 for a, b in zip(bh_t0, bh_t3600)) < 1e-6, ("3600s wrap discontinuity", bh_t0, bh_t3600)
+    assert min(bh_t0[1], bh_t180[1], bh_t360[1]) > 0.35, ("BH dipped too low", bh_t0, bh_t180, bh_t360)
+    bh_fix0   = eval_probe(q1, (0, 1, 0), 0.0, mode=1)
+    bh_fix360 = eval_probe(q1, (0, 1, 0), 360.0, mode=1)
+    assert sum((a - b) ** 2 for a, b in zip(bh_fix0, bh_fix360)) < 1e-6, ("static lock drifted", bh_fix0, bh_fix360)
+
+    # Event horizon pitch-black core, Doppler asymmetry (approaching brighter & cooler than receding),
+    # and zero orchid-purple cast on the accretion disk.
+    from math import cos, sin, sqrt
+    def cross3(a, b): return (a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0])
+    def norm3(v):
+        l = sqrt(sum(c*c for c in v))
+        return tuple(c / l for c in v)
+    bh_right = norm3(cross3(bh_t0, (0.0, 1.0, 0.0)))
+    bh_up    = cross3(bh_right, bh_t0)
+    tilt = 0.285
+    wing_r = tuple(bh_right[i]*cos(tilt) - bh_up[i]*sin(tilt) for i in range(3))
+    wing_u = tuple(bh_right[i]*sin(tilt) + bh_up[i]*cos(tilt) for i in range(3))
+
+    # Pure shadow sits slightly above the front equatorial ribbon (dUV.y = +0.025).
+    shadow_dir = norm3(tuple(bh_t0[i] + wing_u[i]*0.025 for i in range(3)))
+    shadow_col = eval_probe(q2, shadow_dir, 0.0, mode=0)
+    assert max(shadow_col) < 0.015, ("event horizon shadow not black", shadow_col)
+
+    left_dir  = norm3(tuple(bh_t0[i] - wing_r[i]*0.12 for i in range(3)))
+    right_dir = norm3(tuple(bh_t0[i] + wing_r[i]*0.12 for i in range(3)))
+    left_col  = eval_probe(q2, left_dir, 0.0, mode=0)
+    right_col = eval_probe(q2, right_dir, 0.0, mode=0)
+    assert sum(left_col) > sum(right_col) * 1.35, ("Doppler beaming asymmetry missing", left_col, right_col)
+    # Approaching side cooler (higher B/R ratio) than receding warm amber side; zero magenta/purple.
+    assert (left_col[2] / max(left_col[0], 1e-4)) > (right_col[2] / max(right_col[0], 1e-4)) + 0.10, (left_col, right_col)
+    assert right_col[1] > right_col[2], ("receding disk should be warm amber, not purple", right_col)
+
+    # Live gravitational lensing of M104 Sombrero at t=146s (BH passes directly across M104):
+    # Check an Einstein-ring direction perpendicular to the accretion disk (~1.54*bhRadius above BH).
+    bh_t146 = eval_probe(q2, (0, 1, 0), 146.0, mode=1)
+    r146 = norm3(cross3(bh_t146, (0.0, 1.0, 0.0)))
+    u146 = cross3(r146, bh_t146)
+    einstein_probe = norm3(tuple(bh_t146[i] - u146[i]*0.118 for i in range(3)))
+    lensed_col   = eval_probe(q2, einstein_probe, 146.0, mode=0)
+    unlensed_col = eval_probe(no_bh, einstein_probe, 146.0, mode=0)
+    assert sum(lensed_col) > sum(unlensed_col) + 0.12, ("live galaxy lensing ring missing", lensed_col, unlensed_col)
+
+    # Cold eclipse fallback (END_BLACKHOLE OFF) stays finite and de-purpled (B >= R).
+    ecl_rim = norm3(tuple(bh_t0[i] + bh_right[i]*0.058 for i in range(3)))
+    ecl_col = eval_probe(no_bh, ecl_rim, 0.0, mode=0)
+    assert all(isfinite(c) for c in ecl_col) and sum(ecl_col) > 2.0 and ecl_col[2] >= ecl_col[0] * 0.95, ecl_col
+
+    # 2. Verify deferred7 (Obsidian reflection), composite (Water/Glass reflection) & hand glass
+    #    track the EXACT orbiting Gargantua direction at t=0s and t=360s.
+    def7 = build_end_screen("deferred7.fsh", {"SSR_REFLECTIONS": False, "RT_REFLECTIONS": False, "TAA_ENABLED": False})
+    def7.output = ctx.framebuffer([ctx.texture((1, 1), 4, dtype="f4") for _ in range(2)])
+    def7.fill("depthtex0", 0.95)
+    def7.fill("colortex0", 0.01, 0.01, 0.02, 1.0)
+    def7.fill("colortex2", 0.0, 0.0, 12 / 255.0, 1.0) # MAT_POLISHED obsidian
+    def7.fill("colortex3", 0.94, 0.08, 0.0, 0.0)
+    def7.fill("colortex6", 0.04, 0.04, 0.06, 1.0)
+
+    def oct_encode(n):
+        nx, ny, nz = norm3(n)
+        inv = 1.0 / (abs(nx) + abs(ny) + abs(nz) + 1e-6)
+        ex, ey = nx * inv, ny * inv
+        if nz < 0.0:
+            ex, ey = (1.0 - abs(ey)) * (1.0 if ex >= 0 else -1.0), (1.0 - abs(ex)) * (1.0 if ey >= 0 else -1.0)
+        return ex * 0.5 + 0.5, ey * 0.5 + 0.5
+
+    # Camera looks along (0,0,-1); viewDir=(0,0,-1). Half-vector for reflecting viewDir -> targetDir is norm(targetDir - viewDir).
+    def sample_def7_refl(target_dir, t):
+        h = norm3((target_dir[0], target_dir[1], target_dir[2] + 1.0))
+        ox, oy = oct_encode(h)
+        def7.fill("colortex1", ox, oy, ox, oy)
+        def7.program["frameTimeCounter"].value = t
+        for nm, tx in def7.textures.items():
+            tx.use(def7.program[nm].value)
+        return unpack("4f", def7.draw())[:3]
+
+    # Sample reflection of bright approaching wing at t=0 vs t=360s (orbiting!)
+    bh_t360_r = norm3(cross3(bh_t360, (0.0, 1.0, 0.0)))
+    bh_t360_u = cross3(bh_t360_r, bh_t360)
+    wing_t360_r = tuple(bh_t360_r[i]*cos(tilt) - bh_t360_u[i]*sin(tilt) for i in range(3))
+    wing_t0   = norm3(tuple(bh_t0[i]   - wing_r[i]*0.115 for i in range(3)))
+    wing_t360 = norm3(tuple(bh_t360[i] - wing_t360_r[i]*0.115 for i in range(3)))
+    refl_hit_t0     = sample_def7_refl(wing_t0, 0.0)
+    refl_miss_t0_at360 = sample_def7_refl(wing_t0, 360.0)
+    refl_hit_t360   = sample_def7_refl(wing_t360, 360.0)
+    refl_miss_t360_at0 = sample_def7_refl(wing_t360, 0.0)
+    assert sum(refl_hit_t0) > sum(refl_miss_t0_at360) * 2.2, ("deferred7 reflection did not orbit", refl_hit_t0, refl_miss_t0_at360)
+    assert sum(refl_hit_t360) > sum(refl_miss_t360_at0) * 2.0, ("deferred7 missed orbited BH at t=360", refl_hit_t360, refl_miss_t360_at0)
+
+    # Verify composite.fsh water (mat=2) and stained glass (mat=6) reflections also track orbiting BH!
+    comp_end = build_end_screen("composite.fsh", {"SSR_REFLECTIONS": False, "RT_REFLECTIONS": False, "TAA_ENABLED": False, "WATER_REFRACTION": False, "WATER_FOAM": False})
+    comp_end.output = ctx.framebuffer([ctx.texture((1, 1), 4, dtype="f4") for _ in range(2)])
+    comp_end.fill("colortex0", 0.01, 0.01, 0.02, 1.0)
+    comp_end.fill("colortex5", 0.2, 0.3, 0.4, 0.35)
+    comp_end.fill("colortex13", 0.0)
+    comp_end.fill("depthtex0", 1.0 - 0.05 / 4.0)
+    comp_end.fill("depthtex1", 0.9999)
+    comp_end.fill("shadowtex1", 1.0)
+
+    def sample_comp_refl(mat_id, target_dir, t):
+        h = norm3((target_dir[0], target_dir[1], target_dir[2] + 1.0))
+        ox, oy = oct_encode(h)
+        comp_end.fill("colortex6", ox, oy, ox, oy)
+        comp_end.fill("colortex7", 0.0, 1.0, mat_id / 255.0, 4.0)
+        comp_end.program["frameTimeCounter"].value = t
+        for nm, tx in comp_end.textures.items():
+            tx.use(comp_end.program[nm].value)
+        return unpack("4f", comp_end.draw())[:3]
+
+    for mat_id in (2, 6):
+        c_hit0       = sample_comp_refl(mat_id, wing_t0, 0.0)
+        c_miss0_360  = sample_comp_refl(mat_id, wing_t0, 360.0)
+        c_hit360     = sample_comp_refl(mat_id, wing_t360, 360.0)
+        c_miss360_0  = sample_comp_refl(mat_id, wing_t360, 0.0)
+        assert sum(c_hit0) > sum(c_miss0_360) * 1.4 and sum(c_hit360) > sum(c_miss360_0) * 1.2, (
+            f"composite mat={mat_id} reflection out of sync", c_hit0, c_miss0_360, c_hit360, c_miss360_0
+        )
+
+    # Hand glass (gbuffers_hand_water_fsh.glsl) rim highlight tracks orbiting BH cleanly
+    hw_raw = preprocess(str(ROOT / "gbuffers_hand_water.fsh")).replace("compatibility", "core")
+    hw_raw = hw_raw.replace("#define DIMENSION_OVERWORLD", "#define DIMENSION_END")
+    hw_raw = hw_raw.replace("#version 330 core\n", "#version 430 core\n", 1)
+    if "#define DIMENSION_END" not in hw_raw:
+        hw_raw = hw_raw.replace("#version 430 core\n", "#version 430 core\n#define DIMENSION_END\n", 1)
+    hw_vs = """#version 430 core
+    uniform vec3 uNormal;
+    out vec2 texcoord; out vec2 lmcoord; out vec4 glcolor; out vec3 viewNormal;
+    void main() {
+        texcoord = vec2(gl_VertexID == 1 ? 2.0 : 0.0, gl_VertexID == 2 ? 2.0 : 0.0);
+        gl_Position = vec4(texcoord * 2.0 - 1.0, 0.0, 1.0);
+        lmcoord = vec2(0.0, 0.0);
+        glcolor = vec4(1.0);
+        viewNormal = uNormal;
+    }
+    """
+    hw_prog = ctx.program(vertex_shader=hw_vs, fragment_shader=hw_raw)
+    hw_fbo  = ctx.framebuffer([ctx.texture((1, 1), 4, dtype="f4") for _ in range(2)])
+    hw_vao  = ctx.vertex_array(hw_prog, [])
+    gtex = ctx.texture((1, 1), 4, pack("4f", 0.5, 0.6, 0.7, 0.4), dtype="f4")
+    v3d  = ctx.texture3d((4, 4, 4), 4, bytes(4*4*4*4))
+    gtex.use(0); v3d.use(1)
+    if "gtexture" in hw_prog: hw_prog["gtexture"].value = 0
+    for nm in ("voxelEmitTex", "voxelIrradATex", "voxelIrradBTex"):
+        if nm in hw_prog: hw_prog[nm].value = 1
+    ident = tuple(float(i % 5 == 0) for i in range(16))
+    for nm, val in (
+        ("gbufferModelViewInverse", ident),
+        ("sunPosition", (0, 0.819, -0.574)),
+        ("moonPosition", (0, -0.819, 0.574)),
+        ("shadowLightPosition", (0, 0.819, -0.574)),
+    ):
+        if nm in hw_prog: hw_prog[nm].value = val
+
+    def eval_hand_glass(normal_vec, t):
+        hw_prog["uNormal"].value = normal_vec
+        hw_prog["frameTimeCounter"].value = t
+        hw_fbo.use()
+        hw_vao.render(vertices=3)
+        return unpack("4f", hw_fbo.read(attachment=0, components=4, dtype="f4"))[:3]
+
+    hg_align0   = eval_hand_glass(bh_t0, 0.0)
+    hg_opp0     = eval_hand_glass(tuple(-c for c in bh_t0), 0.0)
+    hg_align360 = eval_hand_glass(bh_t360, 360.0)
+    hg_opp360   = eval_hand_glass(tuple(-c for c in bh_t360), 360.0)
+    assert sum(hg_align0) > sum(hg_opp0) + 0.05, ("hand glass rim ignores BH dir at t=0", hg_align0, hg_opp0)
+    assert sum(hg_align360) > sum(hg_opp360) + 0.05, ("hand glass rim ignores BH dir at t=360", hg_align360, hg_opp360)
+    assert all(isfinite(c) and c >= 0.0 for c in hg_align360) and hg_align0[0] < hg_align0[1] < hg_align0[2], (hg_align0, hg_align360)
+
+    # 3. 16-frame TAA + Bloom temporal stability over orbiting Gargantua + starfield (64x64)
+    w, h_px = 64, 64
+    sky_d6 = build_end_screen("deferred6.fsh", {"END_SKY_QUALITY": 2, "END_BLACKHOLE_ORBIT": 2}, size=(w, h_px))
+    sky_d6.output = ctx.framebuffer([ctx.texture((w, h_px), 4, dtype="f4") for _ in range(4)])
+    sky_d6.fill("depthtex0", 1.0)
+    sky_d6.fill("colortex2", 0.0)
+    # Orient camera directly toward Gargantua at t=0 using view matrix looking at bh_t0
+    fwd = bh_t0
+    rgt = bh_right
+    upv = bh_up
+    # gbufferModelViewInverse maps view (-Z forward) to world (+fwd forward)
+    mv_inv = (
+        rgt[0], rgt[1], rgt[2], 0.0,
+        upv[0], upv[1], upv[2], 0.0,
+        -fwd[0], -fwd[1], -fwd[2], 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    )
+    mv = (
+        rgt[0], upv[0], -fwd[0], 0.0,
+        rgt[1], upv[1], -fwd[1], 0.0,
+        rgt[2], upv[2], -fwd[2], 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    )
+    sky_d6.program["gbufferModelViewInverse"].value = mv_inv
+    sky_d6.program["gbufferModelView"].value = mv
+
+    taa = build_end_screen("composite2.fsh", size=(w, h_px))
+    taa_out0 = ctx.texture((w, h_px), 4, dtype="f4")
+    taa_hist = ctx.texture((w, h_px), 4, dtype="f4")
+    taa.output = ctx.framebuffer([taa_out0, taa_hist])
+    taa.fill("depthtex0", 1.0)
+    taa.fill("colortex2", 0.0)
+    taa.program["gbufferModelViewInverse"].value = mv_inv
+    taa.program["gbufferPreviousModelView"].value = mv
+    taa.program["gbufferPreviousProjection"].value = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, 0, 0, -0.1, 0)
+
+    bloom = build_end_screen("composite3.fsh", size=(w, h_px))
+    ae_buf = ctx.buffer(reserve=512)
+    ae_data = bytearray(512)
+    ae_data[256:288] = pack("4f4I", 1.05, 1.05, -1.0, 0.0, 1, 1000, 0, 0)
+    ae_buf.write(bytes(ae_data))
+    ae_buf.bind_to_storage_buffer(0)
+
+    frame_means = []
+    hist_bytes = bytes(w * h_px * 16)
+    for frm in range(1, 17):
+        t_cur = frm / 60.0
+        sky_d6.program["frameCounter"].value = frm
+        sky_d6.program["frameTimeCounter"].value = t_cur
+        for nm, tx in sky_d6.textures.items():
+            tx.use(sky_d6.program[nm].value)
+        raw_hdr = sky_d6.draw()
+
+        taa.textures["colortex0"].write(raw_hdr)
+        taa.textures["colortex4"].write(hist_bytes)
+        taa.program["frameCounter"].value = frm
+        for nm, tx in taa.textures.items():
+            tx.use(taa.program[nm].value)
+        resolved = taa.draw()
+        hist_bytes = taa.output.read(attachment=1, components=4, dtype="f4")
+
+        vals = array("f", resolved)
+        assert all(isfinite(v) and v >= 0.0 for v in vals), f"NaN/Inf in TAA frame {frm}"
+        frame_means.append(sum(vals[::4]) / (w * h_px))
+
+    # Run Bloom extraction on final TAA-resolved End sky frame
+    bloom.textures["colortex0"].write(resolved)
+    for nm, tx in bloom.textures.items():
+        tx.use(bloom.program[nm].value)
+    bloom_vals = array("f", bloom.draw())
+    assert all(isfinite(v) and v >= 0.0 for v in bloom_vals), "NaN/Inf in End sky Bloom"
+    # Verify stable temporal mean luminance across steady frames (no flicker/firefly blowup)
+    settled = frame_means[4:]
+    max_step = max(abs(a - b) for a, b in zip(settled, settled[1:]))
+    assert max_step < 0.015 and max(bloom_vals[::4]) < 4.5, (max_step, max(bloom_vals[::4]), settled)
+
+    print("PASS X12-12 real galaxies, orbiting Gargantua, 3600s wrap, live lensing, reflections & 16-frame TAA/Bloom stability")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
     shadow_grid_buf = context.buffer(bytes(64))
@@ -789,6 +1137,7 @@ if __name__ == "__main__":
     check_beacon(context)
     check_halation(context)
     check_end(context)
+    check_end_sky_and_gargantua(context)
     check_hand_mask(context)
     check_taa(context)
     check_ridge_shadows(context)

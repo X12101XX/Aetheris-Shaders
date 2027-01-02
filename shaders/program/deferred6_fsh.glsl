@@ -149,15 +149,16 @@ void main() {
         vec3 viewRay  = safeNormalize(screenToView(vec3(texcoord, 1.0), gbufferProjectionInverse));
         vec3 worldRay = viewDirToWorld(viewRay, gbufferModelViewInverse);
 
+#ifdef DIMENSION_END
+        float skyPxAngle = clamp(2.0 * abs(gbufferProjectionInverse[1][1]) / max(viewHeight, 1.0), 0.0006, 0.006);
+        vec3 skyCol = computeSkyColor(worldRay, atm, frameTimeCounter, moonPhase, true, 1.0, skyPxAngle);
+        vec3 finalSky = skyCol;
+#elif defined(DIMENSION_NETHER)
         vec3 skyCol = computeSkyColor(worldRay, atm, frameTimeCounter, moonPhase, true);
-#ifdef DIMENSION_NETHER
         vec3 finalSky = skyCol;
 #else
-#ifdef DIMENSION_END
-        vec3 skyHaze = vec3(0.0);
-#else
+        vec3 skyCol = computeSkyColor(worldRay, atm, frameTimeCounter, moonPhase, true);
         vec3 skyHaze = computeSkyColor(worldRay, atm, frameTimeCounter, moonPhase, false);
-#endif
         vec4 clouds = renderVolumetricClouds(worldRay, cameraPosition, atm, frameTimeCounter, dither, 4000.0, lightningBoltPosition, skyHaze);
         vec3 finalSky = skyCol * (1.0 - clouds.a) + clouds.rgb;
 #endif
@@ -411,6 +412,21 @@ void main() {
     vec3 F0 = computeF0(mat);
     vec3 ambSpecF = fresnelSchlickRoughness(NdotV, F0, mat.roughness);
     ambientLight += ambSpecF * (atm.ambientSky * skyVis + minAmbient) * (0.20 * INV_PI * combinedAO);
+
+#ifdef DIMENSION_END
+#ifdef END_BLACKHOLE
+    // Smooth, shadow-compatible orbital Gargantua sky-IBL radiance (zero shadow twitching!)
+    vec3 bhDir = getEndBlackHoleDir(frameTimeCounter);
+    float bhHemi = saturate(dot(worldSurfN, bhDir) * 0.5 + 0.5);
+    vec3 bhIBLCol = mix(vec3(0.24, 0.34, 0.48), vec3(0.92, 0.80, 0.60), sq(bhHemi)) * (0.068 * float(END_BRIGHTNESS));
+    ambientLight += kDAmbient * bhIBLCol * (sq(bhHemi) * skyVis * combinedAO);
+    if (mat.smoothness > 0.25) {
+        vec3 Hbh = safeNormalize(V + bhDir);
+        float bhSpec = distributionGGX(max(dot(worldSurfN, Hbh), 0.0), max(mat.roughness, 0.24));
+        ambientLight += ambSpecF * vec3(0.88, 0.84, 0.74) * (min(bhSpec * 0.045, 0.32) * saturate(dot(worldSurfN, bhDir)) * float(END_BRIGHTNESS) * skyVis * combinedAO);
+    }
+#endif
+#endif
 
     // --------------------------------------------------------------------------
     // 5. Pure Ray-Traced True-Colored Blocklight & Multi-Bounce Diffuse GI

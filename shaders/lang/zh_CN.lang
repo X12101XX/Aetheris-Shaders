@@ -16,6 +16,8 @@ screen.WORLD = 世界与材质
 screen.WORLD.comment = 调整植物摇曳、自动PBR、LabPBR材质包支持、微凹凸法线与矿石微光。
 screen.NETHER = 幻想下界
 screen.NETHER.comment = 调整五群系幻想下界氛围、3D体积洞穴雾霭与生物荧光特效。
+screen.END = 深空末地
+screen.END.comment = 调整末地深空星系穹顶精细度、卡冈图雅黑洞天体与轨道公转模式。
 screen.POST = 后期与调色
 screen.POST.comment = 调整TAA抗锯齿、锐化、HDR泛光(Bloom)、AgX/ACES电影色调映射与色彩风格。
 
@@ -119,6 +121,22 @@ option.NETHER_BIOME_ATMOSPHERE = 五群系幻想氛围
 option.NETHER_BIOME_ATMOSPHERE.comment = 在荒地、绯红森林、诡异森林、灵魂沙峡谷与玄武岩三角洲之间平滑切换专属幻想色调与光影氛围。
 option.NETHER_BIOLUMINESCENCE = 生物荧光与星穹光带
 option.NETHER_BIOLUMINESCENCE.comment = 为绯红/诡异菌柄脉络、下界菌草与孢子粒子增添幻想荧光，并在下界穹顶呈现柔和流光彩带。
+
+option.END_BRIGHTNESS = 末地星辉亮度
+option.END_BRIGHTNESS.comment = 调节末地深空星光直射、冷冽环境填充与深空星系天穹的整体亮度。
+option.END_SKY_QUALITY = 末地深空星系精细度
+option.END_SKY_QUALITY.comment = 控制末地真实深空星系数量（仙女座/涡状/草帽/风车/三角座/车轮星系）、星场层次与引力透镜精细度。
+value.END_SKY_QUALITY.1 = 流畅 (3 大标志星系)
+value.END_SKY_QUALITY.2 = 高清 (6 大真实星系)
+value.END_SKY_QUALITY.3 = 极致 (高精度透镜与尘带)
+option.END_BLACKHOLE = 卡冈图雅黑洞天体
+option.END_BLACKHOLE.comment = 在末地深空穹顶渲染带动态开普勒吸积盘、多普勒聚束与实时引力透镜的卡冈图雅黑洞；关闭后切换为深空冷日蚀。
+option.END_BLACKHOLE_ORBIT = 卡冈图雅轨道公转模式
+option.END_BLACKHOLE_ORBIT.comment = 控制卡冈图雅黑洞沿倾斜天球轨道公转的速度，作为末地的时间流逝锚点，经过真实星系时产生实时引力透镜弯曲。
+value.END_BLACKHOLE_ORBIT.0 = 静态锁定
+value.END_BLACKHOLE_ORBIT.1 = 极慢公转 (30分钟/圈)
+value.END_BLACKHOLE_ORBIT.2 = 标准公转 (12分钟/圈)
+value.END_BLACKHOLE_ORBIT.3 = 快速观赏 (3分钟/圈)
 
 option.TAA_ENABLED = 时间性抗锯齿 (TAA)
 option.CAS_SHARPENING = 自适应画面锐化 (CAS)
