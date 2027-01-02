@@ -457,7 +457,7 @@ vec3 computeEndVoidAurora(vec3 dir, float time, float eb) {
         aura += col * dens * (1.0 - fi * 0.42);
     }
     float mask = smoothstep(0.04, 0.22, dir.y) * smoothstep(0.64, 0.28, dir.y);
-    return aura * (0.032 * eb * mask);
+    return aura * (0.020 * eb * mask);
 }
 #endif
 

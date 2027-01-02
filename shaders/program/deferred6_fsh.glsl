@@ -146,14 +146,19 @@ void main() {
     // 1. Sky Pixels: Full HDR Atmospheric Sky + Dual-Layer Clouds
     // --------------------------------------------------------------------------
     if (depth >= 0.9999) {
-        vec3 viewRay  = safeNormalize(screenToView(vec3(texcoord, 1.0), gbufferProjectionInverse));
-        vec3 worldRay = viewDirToWorld(viewRay, gbufferModelViewInverse);
-
 #ifdef DIMENSION_END
-        float skyPxAngle = clamp(2.0 * abs(gbufferProjectionInverse[1][1]) / max(viewHeight, 1.0), 0.0006, 0.006);
+        // Align sky ray jitter with TAA un-jitter (composite2 samples colortex0 at texcoord + jitterUV)
+        // so pinpoint stars and fine galaxy dust lanes stay razor-sharp instead of smearing across frames!
+        vec2 skyJitterUV = rasterJitterUV(frameCounter, textureSize(depthtex0, 0));
+        vec3 viewRay  = safeNormalize(screenToView(vec3(texcoord - skyJitterUV, 1.0), gbufferProjectionInverse));
+        vec3 worldRay = viewDirToWorld(viewRay, gbufferModelViewInverse);
+        float skyPxAngle = clamp(2.0 * abs(gbufferProjectionInverse[1][1]) / max(viewHeight, 1.0), 0.0005, 0.006);
         vec3 skyCol = computeSkyColor(worldRay, atm, frameTimeCounter, moonPhase, true, 1.0, skyPxAngle);
         vec3 finalSky = skyCol;
-#elif defined(DIMENSION_NETHER)
+#else
+        vec3 viewRay  = safeNormalize(screenToView(vec3(texcoord, 1.0), gbufferProjectionInverse));
+        vec3 worldRay = viewDirToWorld(viewRay, gbufferModelViewInverse);
+#ifdef DIMENSION_NETHER
         vec3 skyCol = computeSkyColor(worldRay, atm, frameTimeCounter, moonPhase, true);
         vec3 finalSky = skyCol;
 #else
@@ -161,6 +166,7 @@ void main() {
         vec3 skyHaze = computeSkyColor(worldRay, atm, frameTimeCounter, moonPhase, false);
         vec4 clouds = renderVolumetricClouds(worldRay, cameraPosition, atm, frameTimeCounter, dither, 4000.0, lightningBoltPosition, skyHaze);
         vec3 finalSky = skyCol * (1.0 - clouds.a) + clouds.rgb;
+#endif
 #endif
         outHDRColor       = vec4(finalSky, 1.0);
         outUpdatedNormals = normData;

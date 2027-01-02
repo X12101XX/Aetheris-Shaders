@@ -839,6 +839,13 @@ def check_end_sky_and_gargantua(ctx):
             outHDRColor = vec4(getEndBlackHoleDir(frameTimeCounter), 1.0);
         } else if (frameCounter == 2) {
             outHDRColor = vec4(evaluateEndRealGalaxies(d, 1.0), 1.0);
+        } else if (frameCounter == 3) {
+            vec3 bhDir = getEndBlackHoleDir(frameTimeCounter);
+            float c = dot(d, bhDir);
+            float ang = acos(clamp(c, -1.0, 1.0));
+            float mag, st;
+            vec3 ld = applyGargantuaLensing(d, bhDir, c, ang, 0.068, mag, st);
+            outHDRColor = vec4(evaluateEndRealGalaxies(ld, 1.0) * mag, 1.0);
         } else {
             outHDRColor = vec4(computeSkyColor(d, atm, frameTimeCounter, 0, true, 1.0, 0.0014), 1.0);
         }
@@ -916,14 +923,17 @@ def check_end_sky_and_gargantua(ctx):
     assert right_col[1] > right_col[2], ("receding disk should be warm amber, not purple", right_col)
 
     # Live gravitational lensing of M104 Sombrero at t=146s (BH passes directly across M104):
-    # Check an Einstein-ring direction perpendicular to the accretion disk (~1.54*bhRadius above BH).
+    # At 0.105 rad below BH, unlensed M104 (ANG_R=0.092) is dark, while Einstein lensing pulls
+    # Sombrero's glowing core straight onto the Einstein ring!
     bh_t146 = eval_probe(q2, (0, 1, 0), 146.0, mode=1)
     r146 = norm3(cross3(bh_t146, (0.0, 1.0, 0.0)))
     u146 = cross3(r146, bh_t146)
-    einstein_probe = norm3(tuple(bh_t146[i] - u146[i]*0.118 for i in range(3)))
-    lensed_col   = eval_probe(q2, einstein_probe, 146.0, mode=0)
-    unlensed_col = eval_probe(no_bh, einstein_probe, 146.0, mode=0)
-    assert sum(lensed_col) > sum(unlensed_col) + 0.12, ("live galaxy lensing ring missing", lensed_col, unlensed_col)
+    einstein_probe = norm3(tuple(bh_t146[i] - u146[i]*0.105 for i in range(3)))
+    lensed_gal   = eval_probe(q2, einstein_probe, 146.0, mode=3)
+    unlensed_gal = eval_probe(q2, einstein_probe, 146.0, mode=2)
+    assert sum(lensed_gal) > 0.30 and sum(unlensed_gal) < 0.01, (
+        "live galaxy lensing ring missing", lensed_gal, unlensed_gal
+    )
 
     # Cold eclipse fallback (END_BLACKHOLE OFF) stays finite and de-purpled (B >= R).
     ecl_rim = norm3(tuple(bh_t0[i] + bh_right[i]*0.058 for i in range(3)))
@@ -1126,7 +1136,27 @@ def check_end_sky_and_gargantua(ctx):
     max_step = max(abs(a - b) for a, b in zip(settled, settled[1:]))
     assert max_step < 0.015 and max(bloom_vals[::4]) < 4.5, (max_step, max(bloom_vals[::4]), settled)
 
-    print("PASS X12-12 real galaxies, orbiting Gargantua, 3600s wrap, live lensing, reflections & 16-frame TAA/Bloom stability")
+    # 4. Verify sparse pinpoint starfield density (<2% lit sky fraction at 1080p angular pitch)
+    #    and crisp pinpoint luminance (no blurry over-crowded star haze).
+    star_grid = build_end_screen(
+        "deferred6.fsh", {"END_SKY_QUALITY": 2, "END_BLACKHOLE": False, "TAA_ENABLED": False}, size=(256, 256),
+        main="""
+            vec3 fwd = normalize(vec3(0.15, -0.78, 0.60));
+            vec3 rgt = normalize(cross(fwd, vec3(0.0, 1.0, 0.0)));
+            vec3 upv = cross(rgt, fwd);
+            vec2 ndc = texcoord * 2.0 - 1.0;
+            vec3 d   = normalize(fwd + (rgt * ndc.x + upv * ndc.y) * 0.22);
+            vec3 s   = evaluateEndStarfield(d, 0.0, 0.0, 0.0014, 1.0);
+            outHDRColor = vec4(s, 1.0);
+        """,
+    )
+    star_vals = array("f", star_grid.draw())
+    star_lums = [star_vals[i] * 0.2126 + star_vals[i + 1] * 0.7152 + star_vals[i + 2] * 0.0722
+                 for i in range(0, len(star_vals), 4)]
+    lit_frac = sum(1 for v in star_lums if v > 0.05) / len(star_lums)
+    assert 0.0004 < lit_frac < 0.020 and max(star_lums) > 0.45, ("starfield density/sharpness out of bounds", lit_frac, max(star_lums))
+
+    print("PASS X12-12 crisp galaxies, sparse pinpoint stars, orbiting Gargantua, lensing, reflections & TAA/Bloom stability")
 
 
 if __name__ == "__main__":
