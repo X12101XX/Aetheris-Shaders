@@ -25,6 +25,9 @@ class Grid:
         size = int(re.search(r"bufferObject\.1\s*=\s*(\d+)", props)[1])
         self.ssbo = ctx.buffer(reserve=size)
         self.ssbo.bind_to_storage_buffer(1)
+        sg_size = int(re.search(r"bufferObject\.2\s*=\s*(\d+)", props)[1])
+        self.shadow_grid_ssbo = ctx.buffer(bytes(sg_size))
+        self.shadow_grid_ssbo.bind_to_storage_buffer(2)
         reduction = source("deferred.csh").replace("layout(r32ui)", "layout(r32ui, binding=0)")
         self.reduce = ctx.compute_shader(reduction.replace("layout(rgba8)", "layout(rgba8, binding=1)"))
         self.detail = ctx.texture3d((128, 128, 128), 1, bytes(128**3 * 4), dtype="u4")
@@ -88,7 +91,7 @@ class Grid:
         header = "#version 430 core\n#define VOXEL_USE_MACRO_SSBO\n#define VOXEL_USE_FACE_CACHE\n"
         shader = self.ctx.compute_shader(header + source("lib/lighting/block_material.glsl") + source("lib/water/thickness.glsl") + """
 layout(local_size_x = 1) in;
-layout(std430, binding = 2) buffer Output { vec4 results[]; };
+layout(std430, binding = 3) buffer Output { vec4 results[]; };
 uniform sampler3D alb, emit, cache;
 uniform usampler3D faceCache;
 void main() {
@@ -100,7 +103,7 @@ void main() {
         if "faceCache" in shader:
             shader["faceCache"].value = 5
         out = self.ctx.buffer(reserve=16*n)
-        out.bind_to_storage_buffer(2)
+        out.bind_to_storage_buffer(3)
         shader.run(n)
         self.ctx.memory_barrier()
         data = array("f", out.read())
@@ -327,7 +330,7 @@ def check_cache_emitters(grid):
 def check_fire_fallback(ctx):
     shader = ctx.compute_shader("#version 430 core\n" + source("lib/lighting/voxel.glsl") + """
         layout(local_size_x = 1) in;
-        layout(std430, binding = 2) buffer Output { vec4 result; };
+        layout(std430, binding = 3) buffer Output { vec4 result; };
         uniform sampler2D atlas;
         void main() {
             vec2 mid = vec2(0.5), halfSize = vec2(0.499);
@@ -341,7 +344,7 @@ def check_fire_fallback(ctx):
         }
     """)
     out = ctx.buffer(reserve=16)
-    out.bind_to_storage_buffer(2)
+    out.bind_to_storage_buffer(3)
     tex = ctx.texture((16,16), 4)
     tex.use(0)
     for rgb, cutout, expected in (((255,120,20), True, 10017),

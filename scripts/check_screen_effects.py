@@ -677,8 +677,114 @@ def check_fire_and_emissives(ctx):
     print("PASS calibrated fire, soul fire and torch gradients across exposures with full RT light preserved")
 
 
+def check_shadow_grid_and_joint_integration(ctx):
+    """Verify begin.csh SSBO2 + X12-8 grazing/history guards + X12-7 emissives together."""
+    from math import cos, radians, sin
+
+    ov_cs = ctx.compute_shader(preprocess(str(ROOT / "begin.csh")).replace("compatibility", "core"))
+    ne_cs = ctx.compute_shader(preprocess(str(ROOT / "world-1/begin.csh")).replace("compatibility", "core"))
+    sg_buf = ctx.buffer(bytes(64))
+    sg_buf.bind_to_storage_buffer(2)
+
+    sp = (1.0 / 160.0, 0, 0, 0, 0, 1.0 / 160.0, 0, 0, 0, 0, -1.0 / 256.0, 0, 0, 0, 0, 1.0)
+    cam = (-1002.4, 118.13, 284.52)
+    phases = []
+    for frame in range(1, 25):
+        ang = radians(25.0 + frame * 1.5)
+        ca, sa = cos(ang), sin(ang)
+        mv = (ca, 0, sa, 0, sa * 0.6, 0.8, -ca * 0.6, 0, -sa * 0.8, 0.6, ca * 0.8, 0, 0, 0, 0, 1)
+        ov_cs["shadowModelView"].value = mv
+        ov_cs["shadowProjection"].value = sp
+        ov_cs["cameraPosition"].value = cam
+        ov_cs["previousCameraPosition"].value = cam
+        ov_cs["frameCounter"].value = frame
+        ov_cs.run(1, 1, 1)
+        ctx.memory_barrier()
+        px, py, init, frm = unpack("2f2I", sg_buf.read()[:16])
+        assert init == 1 and frm == frame
+        phases.append((px, py))
+    assert max(abs(px - phases[0][0]) + abs(py - phases[0][1]) for px, py in phases[1:]) < 1e-6
+
+    # Nether begin.csh clears SSBO2; returning to Overworld re-initializes cleanly.
+    ne_cs.run(1, 1, 1)
+    ctx.memory_barrier()
+    assert unpack("2f2I", sg_buf.read()[:16]) == (0.0, 0.0, 0, 0)
+    ov_cs["frameCounter"].value = 30
+    ov_cs.run(1, 1, 1)
+    ctx.memory_barrier()
+    assert unpack("2f2I", sg_buf.read()[:16])[2] == 1
+
+    # Joint deferred6 + composite pass with live ShadowGridState SSBO2:
+    # 1) Grazing vertical snow wall (geoNdotL=0.015) has zero direct sun/SSS leakage (X12-8)
+    # 2) Fire keeps calibrated radiance and writes zero shadow history (X12-7 + X12-8)
+    # 3) Static sunlit terrain writes valid shadow history while preserving RT light
+    def6 = Screen(ctx, "deferred6.fsh")
+    def6.output = ctx.framebuffer([ctx.texture((1, 1), 4, dtype="f4") for _ in range(4)])
+    def6.fill("depthtex0", 0.95)
+    def6.fill("colortex5", 1, 1, 1, 1)
+    def6.fill("colortex9", 1, 1, 1, 1)
+    def6.fill("shadowtex0", 1)
+    def6.fill("shadowtex1", 1)
+    def6.program["sunPosition"].value = (0.015, 0.99988, 0.0)
+    def6.program["shadowModelView"].value = mv
+    def6.program["shadowProjection"].value = sp
+    def6.program["cameraPosition"].value = cam
+    def6.program["previousCameraPosition"].value = cam
+    def6.program["frameCounter"].value = 30
+
+    comp = Screen(ctx, "composite.fsh")
+    comp.output = ctx.framebuffer([ctx.texture((1, 1), 4, dtype="f4") for _ in range(2)])
+    comp.fill("depthtex0", 0.95)
+    comp.fill("depthtex1", 0.95)
+    comp.program["shadowModelView"].value = mv
+    comp.program["shadowProjection"].value = sp
+
+    def run_d6_c0(mat_id, alb, norm_xy, pbr, rt=(0.0, 0.0, 0.0)):
+        def6.fill("colortex0", *alb, 1.0)
+        def6.fill("colortex1", norm_xy[0], norm_xy[1], norm_xy[0], norm_xy[1])
+        def6.fill("colortex2", 1.0, 1.0, mat_id / 255.0, 1.0)
+        def6.fill("colortex3", *pbr)
+        def6.fill("colortex11", *rt, 0.0)
+        for name, tex in def6.textures.items():
+            tex.use(def6.program[name].value)
+        hdr = unpack("4f", def6.draw())
+        comp.fill("colortex0", *hdr)
+        comp.fill("colortex2", 1.0, 1.0, mat_id / 255.0, 1.0)
+        for name, tex in comp.textures.items():
+            tex.use(comp.program[name].value)
+        comp.draw()
+        shist = unpack("4f", comp.output.read(attachment=1, components=4, dtype="f4"))
+        return hdr, shist
+
+    # Grazing +X snow face (oct=(1.0, 0.5), geoNdotL = +0.015 <= 0.025):
+    # direct light + solid SSS must vanish completely, so sunlit (shadowtex=1) == shadowed (shadowtex=0).
+    def6.fill("shadowtex0", 1)
+    def6.fill("shadowtex1", 1)
+    snow_grazing_lit, shist_snow = run_d6_c0(7, (0.85, 0.85, 0.85), (1.0, 0.5), (0.35, 0.03, 0.55, 0.0))
+    def6.fill("shadowtex0", 0)
+    def6.fill("shadowtex1", 0)
+    snow_grazing_shd, _ = run_d6_c0(7, (0.85, 0.85, 0.85), (1.0, 0.5), (0.35, 0.03, 0.55, 0.0))
+    assert all(isclose(a, b, abs_tol=1e-5) for a, b in zip(snow_grazing_lit[:3], snow_grazing_shd[:3])), (
+        "grazing snow wall leaked direct sun/SSS", snow_grazing_lit, snow_grazing_shd
+    )
+    assert snow_grazing_lit[3] >= 2.0 and shist_snow[1] > 0.1, (snow_grazing_lit, shist_snow)
+    # Positive control: upward +Y snow face (oct=(0.5, 1.0), geoNdotL ~ 1.0) is brightly lit when unshadowed.
+    def6.fill("shadowtex0", 1)
+    def6.fill("shadowtex1", 1)
+    snow_top_lit, _ = run_d6_c0(7, (0.85, 0.85, 0.85), (0.5, 1.0), (0.35, 0.03, 0.55, 0.0))
+    assert snow_top_lit[0] > snow_grazing_lit[0] + 0.5, (snow_top_lit, snow_grazing_lit)
+
+    # Fire keeps calibrated HDR radiance and writes zero shadow history.
+    fire_hdr, shist_fire = run_d6_c0(18, (0.85, 0.25, 0.02), (0.5, 1.0), (0.1, 0.02, 0.0, 1.0))
+    assert 0.5 < fire_hdr[0] < 4.5 and fire_hdr[3] == 1.0 and shist_fire[:2] == (0.0, 0.0), (fire_hdr, shist_fire)
+
+    print("PASS begin.csh ShadowGridState SSBO2 + grazing shadow gate + fire/history joint integration")
+
+
 if __name__ == "__main__":
     context = moderngl.create_standalone_context(require=430, backend="egl")
+    shadow_grid_buf = context.buffer(bytes(64))
+    shadow_grid_buf.bind_to_storage_buffer(2)
     check_overlay(context)
     check_beacon(context)
     check_halation(context)
@@ -693,4 +799,5 @@ if __name__ == "__main__":
     check_wind(context)
     check_clouds(context)
     check_fire_and_emissives(context)
+    check_shadow_grid_and_joint_integration(context)
 
